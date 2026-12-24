@@ -164,12 +164,12 @@ If you call `Starstruck()` again without calling `destroy()`, the library cleans
 | Name | Default | Description |
 | --- | --- | --- |
 | `axis` | `'y'` | Scroll direction. Use `'x'` for horizontal scrolling. |
-| `touchmode` | `true` | Set to `false` to use the browser's native scrolling instead of inertial scrolling. Do not set this to `false` with `axis: 'x'`. |
+| `touchmode` | `true` | Set to `false` to use the browser's native scrolling instead of inertial scrolling. `position: sticky` / `fixed` and `window.scrollY` then work as usual, and no custom scrollbar is added. Do not set this to `false` with `axis: 'x'`. |
 | `keyboard` | `true` | Set to `false` to turn off keyboard control only. |
 | `classic` | `false` | Set to `true` to move the content with `top` / `left` instead of `transform`. Turned on automatically in browsers that do not support `transform`. |
 | `friction` | `0.9` | How much of the momentum is kept. From `0` up to, but not including, `1`. `0` means no inertia; values closer to `1` glide for longer. |
 | `spring` | `1` | Strength of the pull toward the target position. Must be greater than `0`. |
-| `speed` | `50` | Maximum distance per wheel step, in px. |
+| `speed` | `50` | Maximum push added per wheel step, in px. Inertia carries the page further than this: with the defaults, one step moves it about 450px. For less movement, lower `speed` or `friction`. |
 | `speedScrollTo` | `0.5` | Speed of in-page link scrolling. Greater than `0`, up to `1`. |
 | `tick` | `16` | Reference frame length for motion calculations, in milliseconds. `friction` and `spring` are values per frame of this length. Motion runs at the same speed whatever the display's refresh rate (60Hz, 120Hz and so on). |
 
@@ -387,6 +387,7 @@ These also work with inertial scrolling.
 | Focus moves to an off-screen link or other element with Tab | Scrolls until the element is visible |
 | Off-screen text is selected, for example by find in page | Scrolls until the text is visible |
 
+- Over an element that scrolls by itself (a code block, a long menu and so on), the wheel and touch scroll that element, and the page moves once it reaches its end. To keep the page still even then, for example in a modal, set `overscroll-behavior: contain` on the element.
 - In input fields (input / textarea / select / contenteditable), keys keep their normal behavior. Space also still activates a focused button or link.
 - When the OS setting to reduce motion (`prefers-reduced-motion`) is on, in-page links and keyboard scrolling jump straight to the target without animation.
 - Find in page can only be followed when the browser selects the text it finds (Firefox does this on every search, Chrome when the find bar is closed).

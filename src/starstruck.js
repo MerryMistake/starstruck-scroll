@@ -1,5 +1,5 @@
 /*!
- * Starstruck (starstruck-scroll) v0.1.0
+ * Starstruck (starstruck-scroll) v0.1.1
  * (c) 2026 MerryMistake
  * Released under the MIT License.
  */
@@ -85,7 +85,7 @@ const Starstruck = function (option) {
     // 物理計算用変数・状態管理用変数 初期化
     Starstruck.initialized = true; // 初期化完了フラグ
     Starstruck.spring = option.spring || 1; // バネ運動の力
-    Starstruck.speed = option.speed || 50; // スピード デフォルト50
+    Starstruck.speed = option.speed || 50; // ホイール1回で加える勢いの上限（px）。慣性で滑る分があるので、実際に進む量はこれより大きい
     Starstruck.speedScrollTo = option.speedScrollTo || 0.5; // スピード デフォルト 0-1
     Starstruck.friction = option.friction !== undefined ? option.friction : 0.9; // 摩擦 デフォルトは0.9。0なら慣性なし（以前は0を渡すと0.9になっていた）
     Starstruck.tick = option.tick || 16; // 基準のフレームの長さ（ミリ秒）。spring・friction などはこの長さ1回分あたりの値
@@ -356,6 +356,9 @@ const Starstruck = function (option) {
          * @return {boolean} 動きが残っていれば true、止まっていれば false（タイマーを止めてアイドルにする）
          */
         isActive: function isActive() {
+            // 標準スクロールモードでは、動きはブラウザが持っている。続ける必要があるのは連番画像の再生中などだけ
+            if (Starstruck.touch_mode !== true) return Starstruck.keepAlive === true;
+
             return isSwipe === true // タッチ・ドラッグ中
                 || isBarDrag === true // スクロールバーをつまんで動かしている
                 || Starstruck.isNavigation === true // ページ内リンクで移動中
@@ -443,6 +446,15 @@ const Starstruck = function (option) {
          * @param {number} pos ページの先頭（横スクロールでは左端）からの位置（px）
          */
         scrollToPos: function scrollToPos(pos) {
+            // 標準スクロールモード（touchmode: false）では、ブラウザ本来のスクロールで移動する
+            if (Starstruck.touch_mode !== true) {
+                window.scrollTo({
+                    [key_t_l]: Math.max(0, pos),
+                    behavior: reduce_motion && reduce_motion.matches ? "instant" : "smooth"
+                });
+                return;
+            }
+
             Starstruck[navigation_view_docPos] = Math.min(distance_max, Math.max(0, pos));
             Starstruck.isNavigation = true;
             instance.wake();
@@ -565,7 +577,7 @@ const Starstruck = function (option) {
          * スクロール・タッチ・リサイズなど、表示が変わるきっかけで呼ぶ
          */
         wake: function wake() {
-            if (!destroyed && Starstruck.touch_mode === true && instance.timers.q.length > 0) {
+            if (!destroyed && instance.timers.q.length > 0) {
                 instance.timers.start();
             }
         },
@@ -596,45 +608,48 @@ const Starstruck = function (option) {
 
             if (!init.setListener) {
                 // 初回呼び出し時にタッチムーブイベントをセット
-                self.addEvent(window, "touchmove", function (e) {
-                    self.touchMove(e);
-                }, {
-                    passive: true
-                });
-                self.addEvent(window, "mousemove", function (e) {
-                    self.touchMove(e);
-                }, {
-                    passive: true
-                });
-                self.addEvent(body, "selectstart", function (e) {
-                    e = e || window.event;
-                    // e.preventDefault();
-                    // e.returnValue = false;
-                }, {
-                    passive: true
-                });
-                self.addEvent(window, "touchstart", function (e) {
-                    self.touchStart(e);
-                    self.wake();
-                });
-                self.addEvent(window, "mousedown", function (e) {
-                    self.touchStart(e);
-                    self.wake();
-                });
-                self.addEvent(window, "touchend", function (e) {
-                    self.throwAtTouchEnd(e);
-                    self.wake(); // 指を離した後の慣性スクロールを動かす
-                });
-                // 横に送れるコード欄などでブラウザがスクロールを引き取ると、touchend の代わりに touchcancel が来る。
-                // ここで終わらせないと、ドラッグ中のままになり、タイマーが回り続ける
-                self.addEvent(window, "touchcancel", function (e) {
-                    self.throwAtTouchEnd(e);
-                    self.wake();
-                });
-                self.addEvent(window, "mouseup", function (e) {
-                    self.throwAtTouchEnd(e);
-                    self.wake();
-                });
+                // 標準スクロールモードでは、タッチやドラッグはブラウザに任せるので付けない
+                if (Starstruck.touch_mode === true) {
+                    self.addEvent(window, "touchmove", function (e) {
+                        self.touchMove(e);
+                    }, {
+                        passive: true
+                    });
+                    self.addEvent(window, "mousemove", function (e) {
+                        self.touchMove(e);
+                    }, {
+                        passive: true
+                    });
+                    self.addEvent(body, "selectstart", function (e) {
+                        e = e || window.event;
+                        // e.preventDefault();
+                        // e.returnValue = false;
+                    }, {
+                        passive: true
+                    });
+                    self.addEvent(window, "touchstart", function (e) {
+                        self.touchStart(e);
+                        self.wake();
+                    });
+                    self.addEvent(window, "mousedown", function (e) {
+                        self.touchStart(e);
+                        self.wake();
+                    });
+                    self.addEvent(window, "touchend", function (e) {
+                        self.throwAtTouchEnd(e);
+                        self.wake(); // 指を離した後の慣性スクロールを動かす
+                    });
+                    // 横に送れるコード欄などでブラウザがスクロールを引き取ると、touchend の代わりに touchcancel が来る。
+                    // ここで終わらせないと、ドラッグ中のままになり、タイマーが回り続ける
+                    self.addEvent(window, "touchcancel", function (e) {
+                        self.throwAtTouchEnd(e);
+                        self.wake();
+                    });
+                    self.addEvent(window, "mouseup", function (e) {
+                        self.throwAtTouchEnd(e);
+                        self.wake();
+                    });
+                }
                 self.addEvent(window, "resize", function () {
                     // その場で測り直すとスクロールバーの位置が一瞬消えるので、次のフレームでまとめて測り直す
                     Starstruck.sizeDirty = true;
@@ -687,8 +702,15 @@ const Starstruck = function (option) {
                 self.scrollToOnloaded();
 
             } else {
+                // 標準スクロールモードでも同じタイマーで呼ぶ。最初の1回もここで呼ばれるので、スクロールする前から演出が反映される。
+                // 連番画像の再生中は、スクロールしていなくても回り続ける
+                self.timers.add(self.measureNative);
+                self.timers.add(fn);
+                self.timers.start();
                 self.addEvent(window, "scroll", function () {
-                    fn();
+                    self.wake();
+                }, {
+                    passive: true
                 });
             }
             // ローカルナビが必要な場合はライブラリ外で次のように設定する
@@ -801,8 +823,45 @@ const Starstruck = function (option) {
 
 
 
+        /**
+         * ホイールやタッチの動きを、中でスクロールできる要素（コード欄・長いメニュー・textarea など）が受け取るか
+         * 受け取る時は、ページのほうは動かさない。その要素が端まで来ていたら、ページを動かす。
+         * CSS の overscroll-behavior が contain / none の要素では、端まで来てもページを動かさない（ブラウザ本来の動きと同じ）
+         * @param {Element} target イベントが起きた要素
+         * @param {number} dx 右に進む向きがプラス
+         * @param {number} dy 下に進む向きがプラス
+         */
+        isNestedScroll: function isNestedScroll(target, dx, dy) {
+            let vertical = Math.abs(dy) >= Math.abs(dx),
+                delta = vertical ? dy : dx,
+                el = target && target.nodeType === 1 ? target : target && target.parentElement;
+            if (!delta) return false;
+
+            for (; el && el !== body && el !== document.documentElement; el = el.parentElement) {
+                if (el === container) continue; // ページそのもの（ライブラリが動かしている）
+                let max = vertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+                if (max < 1) continue; // はみ出していない
+
+                let css = window.getComputedStyle(el),
+                    overflow = vertical ? css.overflowY : css.overflowX;
+                if (overflow !== "auto" && overflow !== "scroll") continue;
+
+                // 右から左に書くページでは scrollLeft がマイナスになるので、絶対値ではなく「まだ動けるか」で見る
+                let pos = vertical ? el.scrollTop : el.scrollLeft,
+                    min = !vertical && css.direction === "rtl" ? -max : 0;
+                if (delta > 0 ? pos < min + max - 1 : pos > min + 1) return true;
+
+                let chain = vertical ? css.overscrollBehaviorY : css.overscrollBehaviorX;
+                if (chain === "contain" || chain === "none") return true;
+            }
+            return false;
+        },
+
+
+
         touchStart: function (e) {
             e = e || window.event;
+            if (e.type === "mousedown" && e.button !== 0) return; // 右ボタン・中ボタンではドラッグを始めない
             if (isBarDrag) return; // スクロールバーをつまんでいる時はコンテンツのドラッグを始めない
             let getTouch = this.getTouch(e);
 
@@ -867,6 +926,16 @@ const Starstruck = function (option) {
             let self = this;
 
             if (state === "touchstart") {
+                // 指の動き始めの向きで、中でスクロールできる要素に任せるかを決める（指を上に動かすと下に進むので、向きは逆）
+                if (e.type === "touchmove") {
+                    let start = self.getTouch(e);
+                    if (self.isNestedScroll(e.target, Starstruck.touch.startX - start.x, Starstruck.touch.startY - start.y)) {
+                        isSwipe = false;
+                        state = "touchend";
+                        touch_samples.length = 0;
+                        return;
+                    }
+                }
                 state = "touchmove";
             } else if (state === "touchmove") {
                 let getTouch = self.getTouch(e);
@@ -1087,10 +1156,20 @@ const Starstruck = function (option) {
             }
 
             // cssTextごと上書きすると位置（position・transform）が消えてスクロールバーが点滅するので、サイズだけ変える
-            scrollbar.el.style[key_size] = scrollbar[key_size] + "px";
+            // （標準スクロールモードでは、自作のスクロールバーがない）
+            if (scrollbar.el) scrollbar.el.style[key_size] = scrollbar[key_size] + "px";
 
             // endPointの設定があれば更新する必要がある
             if (Starstruck.prototype.endPoint) Starstruck.prototype.setEndPoint();
+        },
+
+
+
+        // 標準スクロールモードで、演出の前に呼ぶ。最初と、画面やコンテンツの大きさが変わった時だけ測り直す
+        measureNative: function measureNative() {
+            if (Starstruck.sizeDirty !== true) return;
+            Starstruck.sizeDirty = false;
+            Starstruck.prototype.updateSize();
         },
 
 
@@ -1244,6 +1323,10 @@ const Starstruck = function (option) {
 
         emulateScroll: function _emulateScroll(e) {
             e = e || window.event; //for legacy IE
+            // Ctrl＋ホイール（トラックパッドのピンチも同じ）は、ブラウザの拡大・縮小なので動かさない
+            // 地図など、ほかのスクリプトがホイールを使った時（preventDefault）も動かさない
+            if (e.ctrlKey || e.defaultPrevented) return;
+            if (this.isNestedScroll(e.target, e.deltaX || 0, e.deltaY || 0)) return;
             // e.preventDefault(); // デフォルトのスクロール動作をキャンセル
             e.cancelBubble = true;
             e.stopPropagation();

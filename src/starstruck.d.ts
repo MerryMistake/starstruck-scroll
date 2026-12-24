@@ -77,9 +77,9 @@ export interface StarstruckOptions {
 	 */
 	friction?: number;
 	/**
-	 * Maximum distance per wheel step, in px. Must be greater than 0. Default: 50
+	 * Maximum push added per wheel step, in px. Inertia carries the page further (about 450px per step with the defaults). Must be greater than 0. Default: 50
 	 *
-	 * ホイール 1 回で進む量の上限（px）。0 より大きい数。初期値 50
+	 * ホイール 1 回で加わる勢いの上限（px）。慣性で滑るので、実際に進む量はこれより大きい（初期値では 1 回で約 450px）。0 より大きい数。初期値 50
 	 */
 	speed?: number;
 	/**

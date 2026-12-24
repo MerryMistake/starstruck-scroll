@@ -1,6 +1,6 @@
 {
   "name": "starstruck-scroll",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Smooth inertial scrolling with scroll-linked animations (tween, SVG paths, image sequences) and horizontal scroll mode.",
   "keywords": [
     "scroll",
