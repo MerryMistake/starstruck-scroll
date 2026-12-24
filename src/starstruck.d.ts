@@ -53,6 +53,12 @@ export interface StarstruckOptions {
 	 */
 	touchmode?: boolean;
 	/**
+	 * Set to true together with touchmode: false to add inertia to the wheel, in-page links and scrollToPos() while keeping the browser's native scrolling. Default: false
+	 *
+	 * touchmode: false と一緒に true にすると、ブラウザ本来のスクロールのまま、ホイール・ページ内リンク・scrollToPos() に慣性を付ける。初期値 false
+	 */
+	inertia?: boolean;
+	/**
 	 * Set to false to turn off keyboard control only (arrow keys, PageUp/PageDown, Space, Home/End). Default: true
 	 *
 	 * false でキーボード操作（矢印キー・PageUp/PageDown・Space・Home/End）だけを止める。初期値 true
@@ -114,11 +120,35 @@ export interface Point {
 }
 
 /**
+ * Positions where progress starts (0) and ends (1).
+ * Each is written as "point on view, then point on the screen", and is reached when the two meet, e.g. 'top bottom'.
+ * Use top, center, bottom, left, right, a percentage ('80%') or pixels ('100px'). If the second is omitted, it is the top of the screen
+ *
+ * 進み具合が 0 になる位置（start）と、1 になる位置（end）。
+ * 「view の中の位置、画面の中の位置」の順に書き、その 2 つが重なった時を表す。例: 'top bottom'
+ * top・center・bottom・left・right、割合（'80%'）、px（'100px'）が使える。2 つ目を省略すると画面の先頭
+ */
+export interface ViewRange {
+	/**
+	 * Default: 'top top'
+	 *
+	 * 初期値 'top top'
+	 */
+	start?: string;
+	/**
+	 * Default: 'bottom top'
+	 *
+	 * 初期値 'bottom top'
+	 */
+	end?: string;
+}
+
+/**
  * Settings for changing the numbers in a string as the user scrolls (shared by tween / tweenAttr)
  *
  * スクロールに合わせて文字列の中の数値を変える設定（tween / tweenAttr 共通）
  */
-interface TemplateTweenBase {
+interface TemplateTweenBase extends ViewRange {
 	/**
 	 * Element to change
 	 *
@@ -184,7 +214,7 @@ export interface TweenAttrOptions extends TemplateTweenBase {
  *
  * tweenColor() の設定
  */
-export interface TweenColorOptions {
+export interface TweenColorOptions extends ViewRange {
 	el: Target<HTMLElement>;
 	view: Target<Element>;
 	/**
@@ -206,7 +236,7 @@ export interface TweenColorOptions {
  *
  * attachClass() / dettachClass() の設定
  */
-export interface ClassOptions {
+export interface ClassOptions extends ViewRange {
 	/**
 	 * Element to add the class to or remove it from
 	 *
@@ -238,7 +268,7 @@ export interface ClassOptions {
  *
  * attachFn() の設定
  */
-export interface AttachFnOptions {
+export interface AttachFnOptions extends Pick<ViewRange, 'start'> {
 	/**
 	 * Reference element. fn is called once, when its start reaches the top of the screen
 	 *
@@ -277,11 +307,37 @@ export interface SceneOptions {
 }
 
 /**
+ * Options for pin()
+ *
+ * pin() の設定
+ */
+export interface PinOptions {
+	/**
+	 * Element to keep in place. Put it inside view
+	 *
+	 * 止める要素。view の中に置く
+	 */
+	el: Target<HTMLElement>;
+	/**
+	 * Section to keep it in place for. It must be longer than el
+	 *
+	 * 止めておく区間の要素。el より長くする
+	 */
+	view: Target<Element>;
+	/**
+	 * Distance from the top of the screen (the left edge for horizontal scrolling) in px. Default: 0
+	 *
+	 * 画面の先頭（横スクロールでは左端）から何 px の位置で止めるか。初期値 0
+	 */
+	offset?: number;
+}
+
+/**
  * Options for scrollpath()
  *
  * scrollpath() の設定
  */
-export interface ScrollPathOptions {
+export interface ScrollPathOptions extends ViewRange {
 	/**
 	 * Element to move along the path (an SVG element)
 	 *
@@ -315,7 +371,7 @@ export interface ScrollPathOptions {
  *
  * playImg() の設定
  */
-export interface PlayImgOptions {
+export interface PlayImgOptions extends ViewRange {
 	/**
 	 * List of images in the sequence. We recommend querying it once, during setup
 	 *
@@ -399,6 +455,25 @@ export interface StarstruckInstance {
 	 */
 	scrollToPos(pos: number): void;
 
+	/**
+	 * Stops scrolling by the user (wheel, touch, drag, keys and scrollbar), for example while a modal is open. scrollToPos() and in-page links still work
+	 *
+	 * 利用者の操作（ホイール・タッチ・ドラッグ・キー・スクロールバー）によるスクロールを止める。モーダルを開いた時などに使う。scrollToPos() とページ内リンクは動く
+	 */
+	pause(): void;
+	/**
+	 * Allows scrolling again after pause()
+	 *
+	 * pause() で止めたスクロールを再開する
+	 */
+	resume(): void;
+	/**
+	 * true while paused with pause()
+	 *
+	 * pause() で止めている間は true
+	 */
+	isPaused(): boolean;
+
 	tween(options: TweenOptions, speed?: number, easing?: Easing): void;
 	tweenAttr(options: TweenAttrOptions, speed?: number, easing?: Easing): void;
 	/**
@@ -410,6 +485,12 @@ export interface StarstruckInstance {
 	scene(options: SceneOptions, speed?: number): void;
 	scrollpath(options: ScrollPathOptions, speed?: number, easing?: Easing): void;
 	playImg(options: PlayImgOptions): void;
+	/**
+	 * Keeps el at the same place on the screen while view scrolls past, like position: sticky
+	 *
+	 * view が画面を通り過ぎる間、el を画面の同じ位置に止めておく（position: sticky のような動き）
+	 */
+	pin(options: PinOptions): void;
 	attachClass(options: ClassOptions): void;
 	dettachClass(options: ClassOptions): void;
 	attachFn(options: AttachFnOptions): void;

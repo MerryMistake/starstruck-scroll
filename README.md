@@ -165,6 +165,7 @@ If you call `Starstruck()` again without calling `destroy()`, the library cleans
 | --- | --- | --- |
 | `axis` | `'y'` | Scroll direction. Use `'x'` for horizontal scrolling. |
 | `touchmode` | `true` | Set to `false` to use the browser's native scrolling instead of inertial scrolling. `position: sticky` / `fixed` and `window.scrollY` then work as usual, and no custom scrollbar is added. Do not set this to `false` with `axis: 'x'`. |
+| `inertia` | `false` | Set to `true` together with `touchmode: false` to add inertia to native scrolling. See [Native scrolling with inertia](#native-scrolling-with-inertia). |
 | `keyboard` | `true` | Set to `false` to turn off keyboard control only. |
 | `classic` | `false` | Set to `true` to move the content with `top` / `left` instead of `transform`. Turned on automatically in browsers that do not support `transform`. |
 | `friction` | `0.9` | How much of the momentum is kept. From `0` up to, but not including, `1`. `0` means no inertia; values closer to `1` glide for longer. |
@@ -175,6 +176,29 @@ If you call `Starstruck()` again without calling `destroy()`, the library cleans
 
 If you pass an out-of-range value or an unknown option name, the library logs a warning to the console and uses the default.
 
+### Native scrolling with inertia
+
+```js
+const star = Starstruck({ touchmode: false, inertia: true })
+```
+
+The wheel glides as in the default mode, but the library moves the browser's real scroll position. `position: sticky` / `fixed`, `window.scrollY` and libraries that rely on them keep working.
+
+| | Default | `touchmode: false` | `touchmode: false` + `inertia: true` |
+| --- | --- | --- | --- |
+| Wheel | Inertia | Browser | Inertia |
+| Touch | Inertia from the library | Browser | Browser |
+| Dragging the page with the mouse | Yes | No | No |
+| In-page links and `scrollToPos()` | Inertia | Browser | Inertia |
+| Keyboard | Handled by the library | Browser | Browser |
+| Scrollbar | Added by the library | Browser | Browser |
+| `position: sticky` / `fixed` inside the content | No | Yes | Yes |
+
+- `friction`, `spring` and `speed` affect the wheel only. Touch uses the device's own inertia.
+- When the OS setting to reduce motion is on, the wheel scrolls without inertia.
+- While the user scrolls by touch, elements held by `pin()` can lag slightly. Use `position: sticky` in this mode.
+- Do not combine it with CSS `scroll-snap-type` on the page.
+
 ## How progress is calculated
 
 `tween()` and the other animation methods work out their progress (0 to 1) from the element you pass as `view`.
@@ -183,6 +207,37 @@ If you pass an out-of-range value or an unknown option name, the library logs a 
 - **1** when the **end** of `view` reaches the top of the screen
 
 Past 1, the animation holds its final value.
+
+### Changing where progress starts and ends
+
+Pass `start` and `end` to choose the positions where progress becomes 0 and 1. Each is written as "**a point on `view`, then a point on the screen**", and is reached when the two meet.
+
+```js
+// From the moment card enters the screen from below until its center reaches the center of the screen
+star.tween({
+	el: card,
+	view: card,
+	style: 'opacity: 0;',
+	to: [1],
+	start: 'top bottom',
+	end: 'center center',
+})
+```
+
+| Value | Meaning |
+| --- | --- |
+| `top` / `left` | The start |
+| `center` | The center |
+| `bottom` / `right` | The end |
+| `80%` | A percentage of the length, measured from the start |
+| `100px` | A distance from the start |
+
+- The defaults are `start: 'top top'` and `end: 'bottom top'`. You can pass just one of them.
+- If you omit the second point, it is the top of the screen (the left edge for horizontal scrolling).
+- They work with `tween()`, `tweenAttr()`, `tweenColor()`, `scrollpath()`, `playImg()` (when choosing the frame from progress), `attachClass()` / `dettachClass()`, and `attachFn()` (`start` only).
+- If an animation changes the position of its own `view`, progress changes too. Use a parent element that does not move as `view`.
+
+### The end of the page
 
 The last element on a page never reaches 1, because scrolling ends before its end reaches the top of the screen. To run from 0 to 1 over the whole content, call `setEndPoint()` and pass `star.endPoint` as `view`.
 
@@ -198,6 +253,8 @@ These are the methods of the object returned by `Starstruck()` (`star` in the ex
 | `destroy()` | Cleans up: stops timers, removes event listeners and the scrollbar, and restores the styles of `<body>` and the container. |
 | `setEndPoint(containerSelector?, endPointSelector?)` | Sets the element that marks the end of the whole content. Defaults to `('.starstruck', '.endPoint')`. The element is then available as `star.endPoint`. |
 | `scrollToPos(px)` | Scrolls to a position measured from the top of the page (the left edge for horizontal scrolling). |
+| `pause()` / `resume()` | Stops and restarts scrolling by the user (wheel, touch, drag, keys and scrollbar). See [Pausing](#pausing). |
+| `isPaused()` | Returns `true` while paused with `pause()`. |
 | `addLocalNav(className, events?)` | Makes links with the class `className` (`href="#id"`) scroll to the element with that id. A link has the class `is-current` while its target is at the top of the screen. The `#id` in the URL is updated without adding a browser history entry. `events` defaults to `'click'`. |
 | `getPos()` | Returns the current scroll position as `{ x, y }`. With inertial scrolling, this is how far the content has been moved (negative when scrolled down or right). With `touchmode: false`, it is `pageXOffset` / `pageYOffset`. |
 | `getViewPos(el)` | Returns the position of an element, on the same basis as `getPos()`. |
@@ -286,6 +343,25 @@ star.scene({ el: box, view: section1, prop: 'top', unit: 'px', end: 300 }, 2)
 
 Pass `end` to cap the value.
 
+#### `pin(options)`
+
+Keeps an element at the same place on the screen while `view` scrolls past, like `position: sticky`. Use it with inertial scrolling, where `sticky` and `fixed` do not work inside the content.
+
+```html
+<section id="story" style="height: 300vh">
+	<div id="stage" style="height: 100vh">...</div>
+</section>
+```
+
+```js
+star.pin({ el: stage, view: story })
+```
+
+- Put `el` inside `view`, and make `view` longer than `el`. `el` stays in place for the difference in length.
+- `offset` sets the distance from the top of the screen in px (default `0`), for example to leave room for a header.
+- The library writes the CSS `translate` property of `el`, so you can still use `transform` on it. Browsers without `translate` use `transform` instead.
+- With `touchmode: false`, `position: sticky` is smoother.
+
 #### `scrollpath(options, speed?, easing?)`
 
 Moves an element along an SVG path and rotates it to follow the path's direction. The `<textPath>` used as the guide must contain at least one character (it can be transparent).
@@ -332,6 +408,12 @@ star.attachClass({ el: header, view: section2, value: 'is-dark', reset: true })
 
 With `reset: true`, the change is undone once `view` has scrolled past.
 
+To add a class when an element comes into view, use `start`.
+
+```js
+star.attachClass({ el: card, view: card, value: 'is-visible', start: 'top 80%' })
+```
+
 #### `attachFn(options)`
 
 Calls a function once, when the start of `view` reaches the top of the screen.
@@ -341,6 +423,27 @@ star.attachFn({ view: section3, fn: () => console.log('section3') })
 ```
 
 Each combination of `view` and function runs only once. Even if you write `() => ...` inline in the function passed to `init()`, it is not called a second time. It can run again after you create a new instance with `Starstruck()`.
+
+### Pausing
+
+Stop the page behind a modal while it is open.
+
+```js
+const openModal = () => {
+	modal.hidden = false
+	star.pause()
+}
+const closeModal = () => {
+	modal.hidden = true
+	star.resume()
+}
+```
+
+- If the page is moving, it stops where it is.
+- Elements that scroll by themselves inside the modal still work.
+- `scrollToPos()` and in-page links still move the page while it is paused.
+- Image sequences that are playing keep playing.
+- With `touchmode: false`, the library sets `overflow: hidden` on `<html>` and restores it on `resume()`.
 
 ### Other
 
@@ -407,7 +510,9 @@ npm install
 npm run build
 ```
 
-This creates the following files in `dist`.
+`npm test` builds the library and runs the automated tests in the Chrome (or Edge) installed on your computer. To use another Chromium-based browser, set its path in the `BROWSER_PATH` environment variable.
+
+`npm run build` creates the following files in `dist`.
 
 | File | Purpose |
 | --- | --- |

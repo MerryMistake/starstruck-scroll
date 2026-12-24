@@ -1,5 +1,5 @@
 /*!
- * Starstruck (starstruck-scroll) v0.1.1
+ * Starstruck (starstruck-scroll) v0.3.0
  * (c) 2026 MerryMistake
  * Released under the MIT License.
  */
@@ -68,8 +68,19 @@ const Starstruck = function (option) {
         touch_samples = [], // ドラッグ中の指の位置と時刻 { t, pos }（離した時の慣性の速さの計算に使う）
         play_img_state = new WeakMap(), // playImgの画像の組ごとの状態（表示中のコマなど）
         template_cache = new Map(), // tween系の文字列を数値とそれ以外に分けた結果（文字列 → { segs, nums }）
-        color_view = new WeakMap(), // tweenColor で要素ごとに前回書き込んだ view（複数の区間で色をつなぐため）
+        color_view = new WeakMap(), // tweenColor で要素ごとに前回書き込んだ区間 { view, start, end }（複数の区間で色をつなぐため）
         last_written = new WeakMap(), // tween系で要素ごとに前回書き込んだ値（同じ値を書き込み直さないため）
+        tween_done = new WeakMap(), // tween系で、終わりの値を書き終えた組み合わせ（要素 → view → 種類）
+        range_cache = new Map(), // start・end の文字列を読み取った結果（"top bottom" → { view, view_px, screen, screen_px }）
+        frame_rects = null, // 1フレームの間だけ覚えておく要素の位置（要素 → DOMRect）。ハンドラの実行中だけ使う
+        frame_scroll = null, // 1フレームの間だけ覚えておくスクロール位置
+        measured_last = new Set(), // 前のフレームで位置を測った要素（次のフレームで、まとめて先に測る）
+        measured_now = new Set(), // 今のフレームで位置を測った要素
+        pinned = new Map(), // pin() で止めている要素 → { shift, rect, natural }
+        inertia = option.touchmode === false && option.inertia === true, // 標準スクロールモードで、ホイールに慣性を付けるか
+        native_pos = 0, // 標準スクロールの慣性で、最後に動かした後の実際の位置（ほかの方法で動いたかを見分ける）
+        paused = false, // pause() で、利用者の操作によるスクロールを止めているか
+        paused_style = null, // pause() で書き換える前の <html> のスタイル（標準スクロールモードだけ）
         reported = {}, // report() でもうコンソールに出したメッセージ（同じものは1回だけ出す）
         attach_fn_fired = new WeakMap(), // attachFn で実行済みの関数（view の要素 → 関数のソースの Set）
         failed_handlers = new WeakSet(), // エラーをもうコンソールに出したハンドラ（同じハンドラのエラーは1回だけ出す）
@@ -219,6 +230,14 @@ const Starstruck = function (option) {
             instance.timers.stop();
             instance.timers.q.length = 0;
 
+            instance.resume(); // 止めたままなら、<html> のスタイルを戻す
+            pinned.forEach(function (st, el) {
+                el.style.removeProperty(instance.pinProperty());
+            });
+            pinned.clear();
+            measured_last.clear();
+            measured_now.clear();
+
             for (let i = 0; i < listeners.length; i += 1) {
                 let l = listeners[i];
                 l.el.removeEventListener(l.event, l.fn, l.option);
@@ -254,6 +273,7 @@ const Starstruck = function (option) {
             q: [], // 状態を記録 キュー
             timerID: 0, // 状態を記録
             running: false, // ハンドラを実行中か
+            settle: 0, // 動きが止まった後に、あと何フレーム回すか
 
             add: function (fn) {
                 if (destroyed) return;
@@ -286,6 +306,10 @@ const Starstruck = function (option) {
              */
             start: function () {
                 let timers = instance.timers;
+                // 動きが止まった後も、少しだけ回して演出を確定させる。
+                // 位置は各フレームの最初にまとめて測るので、演出でほかの演出の view が動いた時は、次のフレームで反映されるため
+                // （ハンドラの中から呼ばれた時は数え直さない。数え直すと、いつまでも止まらないことがある）
+                if (!timers.running) timers.settle = 2;
                 if (destroyed || timers.timerID || timers.running) {
                     return; // すでに動いている
                 }
@@ -303,6 +327,7 @@ const Starstruck = function (option) {
 
                     timers.timerID = 0;
                     timers.running = true;
+                    instance.beginMeasure();
                     Starstruck.keepAlive = false; // ハンドラ（playImgなど）が次のフレームも必要なら true にする
 
                     try {
@@ -328,10 +353,17 @@ const Starstruck = function (option) {
                         }
                     } finally {
                         timers.running = false;
+                        instance.endMeasure();
                     }
 
                     // まだ動きがある時だけ次のフレームを予約する
-                    if (!destroyed && len > 0 && instance.isActive()) {
+                    let active = instance.isActive();
+                    if (active) {
+                        timers.settle = 2;
+                    } else {
+                        timers.settle -= 1;
+                    }
+                    if (!destroyed && len > 0 && (active || timers.settle >= 0)) {
                         timers.timerID = timers.request(runNext);
                     } else {
                         timers.lastTime = 0; // アイドルになるので、次に起きた時の経過時間に含めない
@@ -352,12 +384,111 @@ const Starstruck = function (option) {
 
 
         /**
+         * 位置を測る処理をまとめる
+         * 「測る → 書き込む → 測る → …」と交互に行うと、測るたびにブラウザがレイアウトを計算し直して、演出の数だけ重くなる。
+         * そこで、最初に位置が必要になった時に、前のフレームで測った要素をすべて一度に測り、そのフレームの間は使い回す。
+         * beginMeasure() で覚えた位置を捨てる（フレームの最初と、render() でページを動かした後に呼ぶ）
+         */
+        beginMeasure: function beginMeasure() {
+            frame_rects = new Map();
+            frame_scroll = null;
+        },
+
+        endMeasure: function endMeasure() {
+            frame_rects = null; // ハンドラの外では、いつも今の位置を測る
+            frame_scroll = null;
+            let last = measured_last;
+            measured_last = measured_now;
+            measured_now = last;
+            measured_now.clear();
+        },
+
+        getRect: function getRect(el) {
+            if (!frame_rects) return el.getBoundingClientRect();
+
+            measured_now.add(el);
+            if (frame_rects.size === 0) {
+                measured_last.forEach(function (known) {
+                    if (known.isConnected) frame_rects.set(known, known.getBoundingClientRect());
+                });
+            }
+            let rect = frame_rects.get(el);
+            if (!rect) {
+                rect = el.getBoundingClientRect();
+                frame_rects.set(el, rect);
+            }
+            return rect;
+        },
+
+        // スクロール位置。標準スクロールモードでは、読むだけでもレイアウトの計算が起きることがあるので、1フレームに1回だけ読む
+        getFrameScroll: function getFrameScroll() {
+            if (!frame_rects) return instance.getPos()[key_axis];
+            if (frame_scroll === null) frame_scroll = instance.getPos()[key_axis];
+            return frame_scroll;
+        },
+
+
+
+        /**
+         * 利用者の操作（ホイール・タッチ・ドラッグ・キー・スクロールバー）によるスクロールを止める。モーダルを開いた時などに使う
+         * 動いている途中なら、その場で止まる。scrollToPos() とページ内リンクは、止めている間も動く。
+         */
+        pause: function pause() {
+            if (paused || destroyed) return;
+            paused = true;
+
+            if (Starstruck.touch_mode !== true) {
+                let html = document.documentElement,
+                    pos = instance.getPos()[key_axis];
+                paused_style = {
+                    overflow: html.style.overflow,
+                    gutter: html.style.scrollbarGutter
+                };
+                // スクロールバーが消えて中身が横にずれないよう、場所だけ残す
+                if (window.innerWidth > html.clientWidth) html.style.scrollbarGutter = "stable";
+                html.style.overflow = "hidden";
+                window.scrollTo({ [key_t_l]: pos, behavior: "instant" }); // なめらかに移動している途中なら止める
+                if (inertia) instance.syncNative();
+                return;
+            }
+
+            isSwipe = false;
+            isBarDrag = false;
+            if (scrollbar.el) scrollbar.el.classList.remove("is-dragging");
+            state = "touchend";
+            touch_samples.length = 0;
+            Starstruck.isNavigation = false;
+            Starstruck[key_v_axis] = 0;
+            Starstruck.scroll[key_axis] = Math.round(Starstruck.scroll[key_axis]);
+            Starstruck.scroll[key_target_axis] = Starstruck.scroll[key_axis];
+            instance.wake();
+        },
+
+        // pause() で止めたスクロールを再開する
+        resume: function resume() {
+            if (!paused) return;
+            paused = false;
+            if (paused_style) {
+                document.documentElement.style.overflow = paused_style.overflow;
+                document.documentElement.style.scrollbarGutter = paused_style.gutter || "";
+                paused_style = null;
+            }
+        },
+
+        // pause() で止めている間は true
+        isPaused: function isPaused() {
+            return paused;
+        },
+
+
+
+        /**
          * まだ次のフレームを描く必要があるか
          * @return {boolean} 動きが残っていれば true、止まっていれば false（タイマーを止めてアイドルにする）
          */
         isActive: function isActive() {
             // 標準スクロールモードでは、動きはブラウザが持っている。続ける必要があるのは連番画像の再生中などだけ
-            if (Starstruck.touch_mode !== true) return Starstruck.keepAlive === true;
+            if (Starstruck.touch_mode !== true) return Starstruck.keepAlive === true || (inertia && instance.isGliding());
 
             return isSwipe === true // タッチ・ドラッグ中
                 || isBarDrag === true // スクロールバーをつまんで動かしている
@@ -386,6 +517,7 @@ const Starstruck = function (option) {
             bar.style.touchAction = "none"; // バーの上ではブラウザ本来のスクロールやズームをさせない
 
             let onDown = function (e) {
+                if (paused) return; // pause() で止めている
                 if (e.button !== undefined && e.button !== 0) return; // 左ボタン以外は無視
                 e.preventDefault(); // 文字選択や、それに続くmousedownなどを起こさない
                 e.stopPropagation();
@@ -446,8 +578,9 @@ const Starstruck = function (option) {
          * @param {number} pos ページの先頭（横スクロールでは左端）からの位置（px）
          */
         scrollToPos: function scrollToPos(pos) {
-            // 標準スクロールモード（touchmode: false）では、ブラウザ本来のスクロールで移動する
-            if (Starstruck.touch_mode !== true) {
+            // 標準スクロールモード（touchmode: false）では、ブラウザ本来のスクロールで移動する（慣性を付けた時は、下の計算で移動する）
+            if (inertia && !instance.isGliding()) instance.syncNative();
+            if (Starstruck.touch_mode !== true && !inertia) {
                 window.scrollTo({
                     [key_t_l]: Math.max(0, pos),
                     behavior: reduce_motion && reduce_motion.matches ? "instant" : "smooth"
@@ -500,7 +633,7 @@ const Starstruck = function (option) {
          * ↑↓（横スクロールでは←→も）、PageUp / PageDown、Space / Shift+Space、Home / End
          */
         onKeyDown: function onKeyDown(e) {
-            if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (paused || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
 
             let el = e.target,
                 tag = el && el.tagName ? el.tagName.toLowerCase() : "";
@@ -544,7 +677,7 @@ const Starstruck = function (option) {
          */
         onFocusIn: function onFocusIn(e) {
             let el = e.target;
-            if (!el || !el.getBoundingClientRect || !container.contains(el) || isSwipe || isBarDrag) return;
+            if (!el || !el.getBoundingClientRect || !container.contains(el) || paused || isSwipe || isBarDrag) return;
             try {
                 if (!el.matches(":focus-visible")) return;
             } catch (err) { /* :focus-visible に未対応のブラウザでは常に動かす */ }
@@ -558,7 +691,7 @@ const Starstruck = function (option) {
          * ブラウザのページ内検索で、見つけた文字が選択された時（Firefoxや、Chromeで検索バーを閉じた時など）に効く
          */
         onSelectionChange: function onSelectionChange() {
-            if (isSwipe || isBarDrag || !window.getSelection) return;
+            if (paused || isSwipe || isBarDrag || !window.getSelection) return;
             let sel = window.getSelection();
             if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
 
@@ -662,6 +795,7 @@ const Starstruck = function (option) {
                         self.wake();
                     });
                     resize_observer.observe(container);
+                    if (inertia) resize_observer.observe(body); // コンテナの外の長さも計算に使うため
                 }
                 if (Starstruck.touch_mode === true) {
                     self.addEvent(window, "wheel", function (e) {
@@ -705,6 +839,19 @@ const Starstruck = function (option) {
                 // 標準スクロールモードでも同じタイマーで呼ぶ。最初の1回もここで呼ばれるので、スクロールする前から演出が反映される。
                 // 連番画像の再生中は、スクロールしていなくても回り続ける
                 self.timers.add(self.measureNative);
+                if (inertia) {
+                    self.timers.add(self.moveNative);
+                    self.addEvent(window, "wheel", self.onNativeWheel, { passive: false });
+                    // 利用者がほかの方法で動かし始めたら、慣性を止めて譲る
+                    let yieldTo = function () {
+                        if (instance.isGliding()) instance.syncNative();
+                    };
+                    self.addEvent(window, "touchstart", yieldTo, { passive: true });
+                    self.addEvent(window, "mousedown", yieldTo, { passive: true });
+                    self.addEvent(window, "keydown", function (e) {
+                        if (/^(Arrow|Page|Home$|End$| $)/.test(e.key)) yieldTo();
+                    });
+                }
                 self.timers.add(fn);
                 self.timers.start();
                 self.addEvent(window, "scroll", function () {
@@ -737,26 +884,12 @@ const Starstruck = function (option) {
                 y: null
             };
 
-            // キャッシュがすでにあるかチェックする
-            // なければキャッシュを作りプロパティを取得できるオブジェクトを保存する
-            if (!getPos.howRoot) {
-                getPos.howRoot = ""; // キャッシュ作成
-                // プロパティが存在していて値が0じゃないこと
-                // 使えないプロパティでも値が0になっている場合があるのでそれは無視する
-                if (document.documentElement.scrollTop && document.documentElement.scrollTop !== 0) {
-                    getPos.howRoot = document.documentElement;
-                } else if (document.body.scrollTop && document.body.scrollTop !== 0) {
-                    getPos.howRoot = document.body;
-                }
-            }
-
-            // キャッシュされたオブジェクトからプロパティを取得する
             if (Starstruck.touch_mode === true) {
                 this.pos.x = Starstruck.scroll.x;
                 this.pos.y = Starstruck.scroll.y;
             } else {
-                this.pos.x = window.pageXOffset || getPos.howRoot.scrollLeft;
-                this.pos.y = window.pageYOffset || getPos.howRoot.scrollTop;
+                this.pos.x = window.pageXOffset || 0;
+                this.pos.y = window.pageYOffset || 0;
             }
 
             return this.pos;
@@ -862,6 +995,7 @@ const Starstruck = function (option) {
         touchStart: function (e) {
             e = e || window.event;
             if (e.type === "mousedown" && e.button !== 0) return; // 右ボタン・中ボタンではドラッグを始めない
+            if (paused) return; // pause() で止めている
             if (isBarDrag) return; // スクロールバーをつまんでいる時はコンテンツのドラッグを始めない
             let getTouch = this.getTouch(e);
 
@@ -1061,10 +1195,17 @@ const Starstruck = function (option) {
 
         attachClass: function (obj) {
             if (!this.requireElements("attachClass", obj, ["el", "view"])) return;
+            // start・end が指定された時は、その範囲で切り替える
+            if (obj.start !== undefined || obj.end !== undefined) {
+                let gaps = this.getGaps(obj.view, obj);
+                obj.el.classList.toggle(obj.value, gaps.start >= 0 && !(obj.reset === true && gaps.end >= 0));
+                return;
+            }
             // スクロール値を取得
-            let scrollPos = Starstruck.prototype.getPos()[key_axis];
-            let viewPos = Math.floor(scrollPos + obj.view.getBoundingClientRect()[key_t_l]); // ビューポートの座標
-            let size = obj.view.getBoundingClientRect()[key_size]; // ビューポートの高さ
+            let rect = this.getRect(obj.view);
+            let scrollPos = this.getFrameScroll();
+            let viewPos = Math.floor(scrollPos + rect[key_t_l]); // ビューポートの座標
+            let size = rect[key_size]; // ビューポートの高さ
 
             // resetフラグがあった場合、ビューポート範囲を越えたらリセットする
             if (obj.reset === true && scrollPos >= Math.floor(viewPos + size)) {
@@ -1086,10 +1227,17 @@ const Starstruck = function (option) {
 
         dettachClass: function (obj) {
             if (!this.requireElements("dettachClass", obj, ["el", "view"])) return;
+            // start・end が指定された時は、その範囲で切り替える
+            if (obj.start !== undefined || obj.end !== undefined) {
+                let gaps = this.getGaps(obj.view, obj);
+                obj.el.classList.toggle(obj.value, !(gaps.start >= 0 && !(obj.reset === true && gaps.end >= 0)));
+                return;
+            }
             // スクロール値を取得
-            let scrollPos = this.getPos()[key_axis];
-            let viewPos = scrollPos + obj.view.getBoundingClientRect()[key_t_l]; // ビューポートの座標
-            let size = obj.view.getBoundingClientRect()[key_size]; // ビューポートの高さ
+            let rect = this.getRect(obj.view);
+            let scrollPos = this.getFrameScroll();
+            let viewPos = scrollPos + rect[key_t_l]; // ビューポートの座標
+            let size = rect[key_size]; // ビューポートの高さ
 
             // resetフラグがあった場合、ビューポート範囲を越えたらリセットする
             if (obj.reset === true && scrollPos > (viewPos + size)) {
@@ -1127,10 +1275,11 @@ const Starstruck = function (option) {
             let key = String(obj.fn);
             if (fired.has(key)) return;
 
-            let scrollPos = Starstruck.prototype.getPos()[key_axis], // スクロール値を取得
-                viewPos = Math.floor(scrollPos + obj.view.getBoundingClientRect()[key_t_l]); // ビューポートの座標
+            let scrollPos = this.getFrameScroll(), // スクロール値を取得
+                viewPos = Math.floor(scrollPos + this.getRect(obj.view)[key_t_l]), // ビューポートの座標
+                reached = obj.start !== undefined ? this.getGaps(obj.view, obj).start >= 0 : scrollPos >= viewPos;
 
-            if (scrollPos >= viewPos) {
+            if (reached) {
                 fired.add(key);
                 obj.fn();
             }
@@ -1161,6 +1310,12 @@ const Starstruck = function (option) {
 
             // endPointの設定があれば更新する必要がある
             if (Starstruck.prototype.endPoint) Starstruck.prototype.setEndPoint();
+
+            // 標準スクロールの慣性では、コンテナの外にあるヘッダーやフッターも含めて、ページ全体の長さで計算する
+            if (inertia) {
+                let html = document.documentElement;
+                distance_max = key_axis !== "y" ? html.scrollWidth - html.clientWidth : html.scrollHeight - html.clientHeight;
+            }
         },
 
 
@@ -1170,36 +1325,90 @@ const Starstruck = function (option) {
             if (Starstruck.sizeDirty !== true) return;
             Starstruck.sizeDirty = false;
             Starstruck.prototype.updateSize();
+            instance.beginMeasure();
         },
 
 
 
-        render: function render() {
-            // アニメーションをレンダリングするメソッド
-            let self = Starstruck.prototype, // 関数呼び出しで渡すために変数に保存
-                frame_scale_total = Starstruck.frameScale; // 前のフレームからの経過時間（基準のフレームの何倍か）
+        // 慣性やページ内移動の計算を止めて、今の実際の位置に合わせる（標準スクロールの慣性用）
+        syncNative: function syncNative() {
+            native_pos = instance.getPos()[key_axis];
+            Starstruck.isNavigation = false;
+            Starstruck[key_v_axis] = 0;
+            Starstruck.scroll[key_axis] = -native_pos;
+            Starstruck.scroll[key_target_axis] = -native_pos;
+        },
 
-            // 初めて呼び出した場合スタイルを設定
-            if (!render.setStyle && Starstruck.touch_mode === true) {
+        // 慣性かページ内移動で動いている途中か（標準スクロールの慣性用）
+        isGliding: function isGliding() {
+            return Starstruck.isNavigation === true
+                || Starstruck[key_v_axis] !== 0
+                || Starstruck.scroll[key_target_axis] !== Starstruck.scroll[key_axis];
+        },
 
-                body.style.cssText = "overflow: hidden;";
-                Starstruck.scroll[key_axis] = 0;
+        /**
+         * 標準スクロールモードの慣性（option.inertia）。演出の前に呼ぶ
+         * 擬似スクロールと同じ計算で位置を決めて、ブラウザ本来のスクロール位置を動かす
+         */
+        moveNative: function moveNative() {
+            if (!instance.isGliding()) return;
 
-                if (Starstruck.classic !== true) {
-                    container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + 0 + "px);";
-                } else {
-                    container.style.cssText = "position: fixed; " + key_t_l + ":" + 0 + "px;";
-                }
-
-                render.setStyle = true;
+            // 前のフレームの後に、ほかの理由で位置が動いた時（上の画像が読み込まれて、ブラウザが見た目を保つためにずらした時など）は、
+            // その分だけ計算もずらして続ける。大きく動いた時は、ほかの操作で移動したと見て止める
+            let moved = instance.getPos()[key_axis] - native_pos;
+            if (Math.abs(moved) > (key_axis !== "y" ? window_width : window_height) / 2) {
+                instance.syncNative();
+                return;
+            }
+            if (Math.abs(moved) > 1) {
+                Starstruck.scroll[key_axis] -= moved;
+                Starstruck.scroll[key_target_axis] -= moved;
+                Starstruck[navigation_view_docPos] += moved;
             }
 
-            // 初回・リサイズ時・コンテンツのサイズが変わった時だけサイズを再取得する
-            // （毎フレーム測り直すと、止まっている間も描画が続いてしまうため）
-            if (Starstruck.sizeDirty === true) {
-                Starstruck.sizeDirty = false;
-                self.updateSize();
+            instance.advance();
+
+            let next = -Starstruck.scroll[key_axis];
+            // behavior を指定しないと、CSS の scroll-behavior: smooth と重なって、動きが遅れる
+            window.scrollTo({ [key_t_l]: next, behavior: "instant" });
+            native_pos = instance.getPos()[key_axis];
+            // 端に着いて、それ以上進めなかった
+            if (Math.abs(native_pos - next) > 1) instance.syncNative();
+            instance.beginMeasure(); // ページを動かしたので、位置を測り直させる
+        },
+
+        // 標準スクロールモードの慣性で、ホイールを受け取る
+        onNativeWheel: function onNativeWheel(e) {
+            // 次の時は、ブラウザ本来の動きに任せる
+            //   止めている間、拡大・縮小、ほかのスクリプトが使った時、中でスクロールできる要素の上、「視差効果を減らす」設定が有効な時
+            if (paused || !e.cancelable || e.ctrlKey || e.shiftKey || e.defaultPrevented) return;
+            if (reduce_motion && reduce_motion.matches) return;
+            if (key_axis === "y" && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // 横向きの操作（「戻る」のスワイプなど）
+            if (instance.isNestedScroll(e.target, e.deltaX || 0, e.deltaY || 0)) return;
+
+            let delta = instance.getDelta(e), // 下に回すとマイナス
+                pos = instance.getPos()[key_axis];
+            if (delta === 0) return;
+            if (!instance.isGliding()) {
+                instance.syncNative(); // キーやスクロールバーで動いた後かもしれないので、今の位置から始める
+                // もう端にいる時は、受け取らない（iframe の外側のページを動かせるように）
+                if (delta > 0 ? pos <= 0 : pos >= distance_max - 1) return;
             }
+
+            e.preventDefault();
+            Starstruck.isNavigation = false; // ページ内リンクで移動中なら、ホイールを優先する
+            Starstruck.scroll[key_target_axis] = Starstruck.scroll[key_axis] + Math.sign(delta) * Math.min(Starstruck.speed, Math.abs(delta));
+            instance.wake();
+        },
+
+
+
+        /**
+         * 慣性とページ内移動の計算を1フレーム分進めて、Starstruck.scroll を更新する（画面にはまだ反映しない）
+         * 擬似スクロール（render）と、標準スクロールの慣性（moveNative）で共通に使う
+         */
+        advance: function advance() {
+            let frame_scale_total = Starstruck.frameScale; // 前のフレームからの経過時間（基準のフレームの何倍か）
 
             // 経過時間が基準のフレームより長い時（処理落ち・低いリフレッシュレート）は、
             // 基準のフレーム以下の長さに分けて計算する。まとめて計算すると摩擦が効きすぎて、ページ内移動がなかなか終わらないため
@@ -1270,6 +1479,37 @@ const Starstruck = function (option) {
                     Starstruck.scroll[key_target_axis] = Starstruck.scroll[key_axis];
                 }
             }
+        },
+
+
+
+        render: function render() {
+            // アニメーションをレンダリングするメソッド
+            let self = Starstruck.prototype; // 関数呼び出しで渡すために変数に保存
+
+            // 初めて呼び出した場合スタイルを設定
+            if (!render.setStyle && Starstruck.touch_mode === true) {
+
+                body.style.cssText = "overflow: hidden;";
+                Starstruck.scroll[key_axis] = 0;
+
+                if (Starstruck.classic !== true) {
+                    container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + 0 + "px);";
+                } else {
+                    container.style.cssText = "position: fixed; " + key_t_l + ":" + 0 + "px;";
+                }
+
+                render.setStyle = true;
+            }
+
+            // 初回・リサイズ時・コンテンツのサイズが変わった時だけサイズを再取得する
+            // （毎フレーム測り直すと、止まっている間も描画が続いてしまうため）
+            if (Starstruck.sizeDirty === true) {
+                Starstruck.sizeDirty = false;
+                self.updateSize();
+            }
+
+            self.advance();
 
             // スクロールバーの位置
             if (key_axis !== "y") {
@@ -1317,6 +1557,8 @@ const Starstruck = function (option) {
 
                 Starstruck[key_v_axis] = 0; // 速度をなくす
             }
+
+            self.beginMeasure(); // ページを動かしたので、位置を測り直させる
         },
 
 
@@ -1325,7 +1567,7 @@ const Starstruck = function (option) {
             e = e || window.event; //for legacy IE
             // Ctrl＋ホイール（トラックパッドのピンチも同じ）は、ブラウザの拡大・縮小なので動かさない
             // 地図など、ほかのスクリプトがホイールを使った時（preventDefault）も動かさない
-            if (e.ctrlKey || e.defaultPrevented) return;
+            if (paused || e.ctrlKey || e.defaultPrevented) return;
             if (this.isNestedScroll(e.target, e.deltaX || 0, e.deltaY || 0)) return;
             // e.preventDefault(); // デフォルトのスクロール動作をキャンセル
             e.cancelBubble = true;
@@ -1478,7 +1720,7 @@ const Starstruck = function (option) {
                 }
             }
             segs.push(seg + str.slice(last));
-            parsed = { segs: segs, nums: nums };
+            parsed = { segs: segs, nums: nums, shape: segs.join("#") }; // shape は、数値を除いた形（どの演出かを見分けるのに使う）
 
             // fromに getPos() の値を入れるなど、毎回違う文字列を渡す使い方もあるので、覚える数に上限を設ける
             if (template_cache.size >= 200) template_cache.clear();
@@ -1523,9 +1765,102 @@ const Starstruck = function (option) {
          * viewの中でのスクロールの進捗率（viewの先頭が画面の先頭に来た時0、viewの終わりが画面の先頭に来た時1）
          * 位置を測る（getBoundingClientRect）のは1回だけにする
          */
-        getProgress: function getProgress(view) {
-            let rect = view.getBoundingClientRect();
+        getProgress: function getProgress(view, range) {
+            if (range && (range.start !== undefined || range.end !== undefined)) {
+                let gaps = this.getGaps(view, range),
+                    length = gaps.start - gaps.end; // 0 から 1 までに進む距離
+                if (length > 0) return gaps.start / length;
+                // 終了位置が開始位置より前にある時は、開始位置で切り替わるだけにする
+                this.report("warn", "range:order:" + range.start + ":" + range.end, "\"end\" (" + JSON.stringify(range.end === undefined ? "bottom top" : range.end) + ") comes before \"start\" (" + JSON.stringify(range.start === undefined ? "top top" : range.start) + ") for this view, so the progress jumps from 0 to 1.", view);
+                return gaps.start >= 0 ? 1 : 0;
+            }
+            let rect = this.getRect(view);
             return -rect[key_t_l] / rect[key_size];
+        },
+
+
+
+        /**
+         * start・end の位置を、あと何px / 何px過ぎたかで返す（過ぎていればプラス）
+         * @param {Element} view 基準の要素
+         * @param {object} range { start, end }。省略した方は、従来と同じ位置（start: "top top"、end: "bottom top"）
+         */
+        getGaps: function getGaps(view, range) {
+            let rect = this.getRect(view),
+                screen = key_axis !== "y" ? window_width : window_height,
+                gap = function (point) {
+                    return screen * point.screen + point.screen_px - (rect[key_t_l] + rect[key_size] * point.view + point.view_px);
+                };
+            return {
+                start: gap(this.parseRange("start", range.start)),
+                end: gap(this.parseRange("end", range.end))
+            };
+        },
+
+
+
+        /**
+         * "top bottom" のような位置の指定を読み取る
+         * 1つ目が view の中の位置、2つ目が画面の中の位置。その2つが重なった時を表す。2つ目を省略すると画面の先頭
+         * top・left（先頭）、center（中央）、bottom・right（終わり）、"80%"、"100px" が使える
+         */
+        parseRange: function parseRange(name, value) {
+            let fallback = name === "end" ? "bottom top" : "top top";
+            if (value === undefined) value = fallback;
+
+            let parsed = range_cache.get(value);
+            if (parsed) return parsed;
+
+            let words = { top: 0, left: 0, center: 0.5, bottom: 1, right: 1 },
+                read = function (word) {
+                    if (Object.prototype.hasOwnProperty.call(words, word)) return { ratio: words[word], px: 0 };
+                    let m = /^(-?\d*\.?\d+)(%|px)$/.exec(word);
+                    if (!m) return null;
+                    return m[2] === "%" ? { ratio: +m[1] / 100, px: 0 } : { ratio: 0, px: +m[1] };
+                },
+                parts = typeof value === "string" ? value.trim().split(/\s+/) : [],
+                a = read(parts[0]),
+                b = parts.length > 1 ? read(parts[1]) : { ratio: 0, px: 0 };
+
+            if (!a || !b || parts.length > 2) {
+                this.report("error", "range:" + name + ":" + String(value), "\"" + name + "\" must be a position such as \"top bottom\" (the point on view, then the point on the screen), but got " + JSON.stringify(value) + ". Use top, center, bottom, left, right, a percentage (\"80%\") or pixels (\"100px\"). \"" + fallback + "\" is used instead.");
+                return this.parseRange(name, fallback);
+            }
+            parsed = { view: a.ratio, view_px: a.px, screen: b.ratio, screen_px: b.px };
+            if (range_cache.size >= 200) range_cache.clear();
+            range_cache.set(value, parsed);
+            return parsed;
+        },
+
+
+
+        /**
+         * tween系で書き込む進捗率（0〜1）を返す。書き込まなくてよい時は null を返す
+         * 終わりを過ぎた時は、1回だけ 1 を返して終わりの値を書き込ませる。その後は、ほかの演出が同じ要素を動かせるように書き込まない
+         * （速くスクロールして終わりを飛び越えた時に、途中の値で止まらないようにするため）
+         * @param {string} kind 演出の種類（同じ要素・同じ view で、違うプロパティを動かす時のため）
+         */
+        getStep: function getStep(el, view, kind, fraction) {
+            if (isNaN(fraction)) return null; // view に大きさがない（display: none など）
+
+            let views = tween_done.get(el);
+            if (!views) {
+                views = new WeakMap();
+                tween_done.set(el, views);
+            }
+            let done = views.get(view);
+            if (!done) {
+                done = new Set();
+                views.set(view, done);
+            }
+
+            if (fraction <= 1) {
+                done.delete(kind);
+                return fraction < 0.01 ? 0 : fraction;
+            }
+            if (done.has(kind)) return null;
+            done.add(kind);
+            return 1;
         },
 
 
@@ -1622,24 +1957,28 @@ const Starstruck = function (option) {
             if (!this.requireElements("tween", obj, ["el", "view"])) return;
             speed = speed || 1; //引数を省略した際のデフォルトは1
             let ease = this.getEasing(easing), // 引数を省略した際はlinear（従来どおりの直線的な変化）
-                fraction = this.getProgress(obj.view); // 進捗率
-
-            if (fraction < 0.01) {
-                fraction = 0;
-            }
+                fraction = this.getProgress(obj.view, obj); // 進捗率
 
             // style に含まれる数値の数と to の数が違う時はコンソールにエラーを出す（動きは従来どおり）
             if (!this.checkTemplate("tween", obj.style, obj.to) && !Array.isArray(obj.to)) return;
 
-            if (fraction <= 1) {
-                let parsed = this.parseTemplate(obj.style),
-                    txt = this.buildTemplate(parsed, obj.to, ease(fraction), speed, obj.roundOff);
+            let parsed = this.parseTemplate(obj.style),
+                past = fraction > 1,
+                step = this.getStep(obj.el, obj.view, "tween:" + parsed.shape, fraction);
+            if (step === null) return;
 
-                // 前回と同じ値なら書き込まない
-                if (!this.isSameAsLast(obj.el, "tween:" + obj.style, txt)) {
-                    this.setStyleText(obj.el, txt);
-                }
-            }
+            let txt = this.buildTemplate(parsed, obj.to, ease(step), speed, obj.roundOff),
+                key = "tween:" + obj.style,
+                same = this.isSameAsLast(obj.el, key, txt),
+                last = last_written.get(obj.el);
+
+            // ほかの区間の演出が終わりの値を書き込んだ後は、今いる区間の値を書き直す（同じ値でも、上書きされているため）
+            if (past) last.finals = (last.finals || 0) + 1;
+            let overwritten = step > 0 && last[key + "@"] !== last.finals;
+            last[key + "@"] = last.finals;
+
+            // 前回と同じ値なら書き込まない
+            if (!same || overwritten) this.setStyleText(obj.el, txt);
         },
 
 
@@ -1658,23 +1997,19 @@ const Starstruck = function (option) {
             if (!this.requireElements("tweenAttr", obj, ["el", "view"])) return;
             speed = speed || 1; //引数を省略した際のデフォルトは1
             let ease = this.getEasing(easing), // 引数を省略した際はlinear（従来どおりの直線的な変化）
-                fraction = this.getProgress(obj.view); // 進捗率
-
-            if (fraction < 0.01) {
-                fraction = 0;
-            }
+                fraction = this.getProgress(obj.view, obj); // 進捗率
 
             // from に含まれる数値の数と to の数が違う時はコンソールにエラーを出す（動きは従来どおり）
             if (!this.checkTemplate("tweenAttr", obj.from, obj.to) && !Array.isArray(obj.to)) return;
 
-            if (fraction <= 1) {
-                let parsed = this.parseTemplate(obj.from),
-                    txt = this.buildTemplate(parsed, obj.to, ease(fraction), speed, obj.roundOff);
+            let parsed = this.parseTemplate(obj.from),
+                step = this.getStep(obj.el, obj.view, "attr:" + obj.attr + ":" + parsed.shape, fraction);
+            if (step === null) return;
 
-                // 今の属性値と同じなら書き込まない（属性はほかの処理で書き換えられることもあるので、実際の値と比べる）
-                if (obj.el.getAttribute(obj.attr) !== txt) {
-                    obj.el.setAttribute(obj.attr, txt);
-                }
+            let txt = this.buildTemplate(parsed, obj.to, ease(step), speed, obj.roundOff);
+            // 今の属性値と同じなら書き込まない（属性はほかの処理で書き換えられることもあるので、実際の値と比べる）
+            if (obj.el.getAttribute(obj.attr) !== txt) {
+                obj.el.setAttribute(obj.attr, txt);
             }
         },
 
@@ -1685,17 +2020,60 @@ const Starstruck = function (option) {
             speed = speed || 1; //引数を省略した際のデフォルトは1 opacityのように0-1で変化させるものは1000などを渡すこと
             obj.unit = obj.unit || "";
 
-            // スクロール値を取得
-            let scrollPos = this.getPos()[key_axis];
-            let viewPos = scrollPos + obj.view.getBoundingClientRect()[key_t_l]; //ビューポートの座標
-
+            // view の先頭が画面の先頭を過ぎてから進んだ距離
             // cssText += で足すと毎回スタイル全体を読み直すので、プロパティ1つだけを設定する
-            let value = (scrollPos - viewPos) / speed;
+            let value = -this.getRect(obj.view)[key_t_l] / speed;
 
             if (obj.end !== undefined && value >= obj.end) {
                 value = obj.end;
             }
             obj.el.style.setProperty(obj.prop, value + obj.unit);
+        },
+
+
+
+        /**
+         * view が画面を通り過ぎる間、el を画面の同じ位置に止めておく（position: sticky のような動き）
+         * 初期設定の擬似スクロールでは sticky が効かないので、スクロールした分だけ el を逆に動かして止める。
+         * star.pin({
+         *     el: 止める要素（view の中に置く）,
+         *     view: 止めておく区間の要素（el より長くする）,
+         *     offset: 80 // 画面の先頭から何pxの位置で止めるか（省略時は 0）
+         * });
+         */
+        pin: function pin(obj) {
+            if (!this.requireElements("pin", obj, ["el", "view"])) return;
+
+            let el_rect = this.getRect(obj.el),
+                view_rect = this.getRect(obj.view),
+                st = pinned.get(obj.el);
+            if (!st) {
+                st = { shift: 0, rect: null, natural: 0 };
+                pinned.set(obj.el, st);
+            }
+            // 動かす前の位置。測った時に動かしていた分を引く（同じフレームで2回呼ばれた時は、計算し直さない）
+            if (st.rect !== el_rect) {
+                st.rect = el_rect;
+                st.natural = el_rect[key_t_l] - st.shift;
+            }
+
+            let room = view_rect[key_t_l] + view_rect[key_size] - (st.natural + el_rect[key_size]), // view の終わりまでに動ける量
+                shift = Math.max(0, Math.min(room, (+obj.offset || 0) - st.natural));
+            shift = Math.round(shift * 100) / 100;
+            if (shift === st.shift) return;
+
+            st.shift = shift;
+            let property = this.pinProperty();
+            if (property === "translate") {
+                obj.el.style.setProperty(property, key_axis !== "y" ? shift + "px" : "0px " + shift + "px");
+            } else {
+                obj.el.style.setProperty(property, key_translate + "(" + shift + "px)");
+            }
+        },
+
+        // pin() で使う CSS プロパティ。translate なら、使う人が transform を別に使える。対応していないブラウザでは transform を使う
+        pinProperty: function pinProperty() {
+            return "translate" in container.style ? "translate" : "transform";
         },
 
 
@@ -1727,6 +2105,8 @@ const Starstruck = function (option) {
             Starstruck.prototype.tweenAttr({
                 el: obj.txtPath,
                 view: obj.view,
+                start: obj.start,
+                end: obj.end,
                 attr: 'startOffset',
                 from: obj.from,
                 to: obj.to,
@@ -1829,9 +2209,11 @@ const Starstruck = function (option) {
 
             // 画面内に少しでも入っているか（viewが未設定なら1枚目の画像で判定する）
             // 画面外の時は何もしない（再生も止まり、タイマーをアイドルにできる）
-            let area = (obj.view || first).getBoundingClientRect(),
-                viewport_size = key_axis !== "y" ? window.innerWidth : window.innerHeight;
-            if (!(area[key_t_l] < viewport_size && area[key_t_l] + area[key_size] > 0)) {
+            // （start・end がある時は、画面の外で範囲が終わることもあるので、コマを選ぶだけの時は画面外でも続ける）
+            let area = this.getRect(obj.view || first),
+                viewport_size = key_axis !== "y" ? window_width : window_height,
+                ranged = !!obj.view && obj.loop !== true && obj.autoplay !== true && (obj.start !== undefined || obj.end !== undefined);
+            if (!ranged && !(area[key_t_l] < viewport_size && area[key_t_l] + area[key_size] > 0)) {
                 return;
             }
 
@@ -1846,7 +2228,9 @@ const Starstruck = function (option) {
             if (obj.loop !== true && obj.autoplay !== true) {
                 // ループフラグとオート再生がなしの場合。viewの中での進捗率で表示するコマを割り出す
                 // 上で測った位置（area）を使い、ここでは測り直さない
-                let fraction = Math.abs(area[key_t_l] / area[key_size]), // 進捗率
+                let fraction = ranged
+                        ? Math.min(1, Math.max(0, this.getProgress(obj.view, obj)))
+                        : Math.abs(area[key_t_l] / area[key_size]), // 進捗率
                     index = Math.round(imgs_len * fraction);
 
                 if (!isFinite(index)) {
@@ -1905,13 +2289,19 @@ const Starstruck = function (option) {
             }
 
             // 標準スクロールモード（touchmode: false）では、ブラウザ本来のリンクの移動に任せる
-            if (Starstruck.touch_mode !== true) return;
+            // 慣性を付けた時は、初期設定と同じ動きで移動する
+            if (Starstruck.touch_mode !== true && !inertia) return;
 
             // ブラウザ本来のリンクの移動は止めて、URL の # だけを書き換える
             // （止めないと、リンクを押すたびに履歴が増えて popstate も起き、「戻る」を押しても画面が動かない）
             if (e.type === "click") {
                 e.preventDefault();
                 instance.replaceHash(_scrollTo.link_target);
+            }
+
+            if (inertia) {
+                instance.scrollToPos(instance.getPos()[key_axis] + target_view.getBoundingClientRect()[key_t_l]);
+                return;
             }
 
             // スクロール値を取得
@@ -2175,7 +2565,7 @@ const Starstruck = function (option) {
             */
             if (!this.requireElements("tweenColor", obj, ["el", "view"])) return;
 
-            let fraction = this.getProgress(obj.view); // 進捗率
+            let fraction = this.getProgress(obj.view, obj); // 進捗率
             if (isNaN(fraction)) return; // view に大きさがない
 
             function toDcml(val) {
@@ -2200,7 +2590,7 @@ const Starstruck = function (option) {
 
             // 1つの要素の色を複数の view でつないでいる時は、今いる区間の分だけを書き込む
             // （区間の前後でも色を書き込むので、全部書くと、ほかの区間の色で上書きされるため）
-            if (!this.isColorTurn(obj.el, obj.view, fraction)) return;
+            if (!this.isColorTurn(obj.el, obj, fraction)) return;
 
             // 区間の前では from、過ぎた後では to のまま止める。速くスクロールして区間を飛び越えても、途中の色で止まらない
             fraction = Math.min(1, Math.max(0, fraction));
@@ -2230,14 +2620,15 @@ const Starstruck = function (option) {
          * 同じ要素に複数の view を使っている時は、始まっている区間のうち、いちばん後ろのものを選ぶ
          * （どれも始まっていない時は、いちばん前のもの）。呼ぶ順番には左右されない
          * @param {Element} el 色を変える要素
-         * @param {Element} view 進捗率の基準の要素
+         * @param {object} section 区間 { view, start, end }
          * @param {number} fraction view の進捗率
          */
-        isColorTurn: function isColorTurn(el, view, fraction) {
-            let last = color_view.get(el); // 前回、色を書き込んだ view
-            if (last && last !== view && last.isConnected) {
-                let distance = view.getBoundingClientRect()[key_t_l] - last.getBoundingClientRect()[key_t_l], // プラスなら、前回の view より後ろにある
-                    last_started = this.getProgress(last) >= 0;
+        isColorTurn: function isColorTurn(el, section, fraction) {
+            let last = color_view.get(el); // 前回、色を書き込んだ区間
+            if (last && last.view === section.view && last.start === section.start && last.end === section.end) return true;
+            if (last && last.view.isConnected) {
+                let distance = this.getGaps(last.view, last).start - this.getGaps(section.view, section).start, // プラスなら、前回の区間より後ろで始まる
+                    last_started = this.getProgress(last.view, last) >= 0;
 
                 if (fraction >= 0) {
                     if (last_started && distance < 0) return false; // もっと後ろの区間が始まっている
@@ -2245,7 +2636,7 @@ const Starstruck = function (option) {
                     return false; // まだ始まっていないので、始まっている区間か、もっと前の区間に任せる
                 }
             }
-            color_view.set(el, view);
+            color_view.set(el, { view: section.view, start: section.start, end: section.end });
             return true;
         },
 
@@ -2323,7 +2714,7 @@ function checkOptions(option) {
             speedScrollTo: { ok: function (v) { return v > 0 && v <= 1; }, range: "greater than 0 and up to 1", fallback: 0.5 },
             tick: { ok: function (v) { return v > 0; }, range: "greater than 0 (milliseconds)", fallback: 16 }
         },
-        booleans = ["touchmode", "keyboard", "classic"],
+        booleans = ["touchmode", "inertia", "keyboard", "classic"],
         known = Object.keys(numbers).concat(booleans, ["axis"]);
 
     if (typeof option !== "object" || Array.isArray(option)) {
@@ -2365,6 +2756,10 @@ function checkOptions(option) {
 
         checked[name] = value;
     });
+
+    if (checked.inertia === true && checked.touchmode !== false) {
+        warn("option \"inertia\" only works with \"touchmode: false\" (native scrolling), so it was ignored. The default mode already has inertia.");
+    }
 
     return checked;
 }

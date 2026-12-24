@@ -1,6 +1,6 @@
 {
   "name": "starstruck-scroll",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "description": "Smooth inertial scrolling with scroll-linked animations (tween, SVG paths, image sequences) and horizontal scroll mode.",
   "keywords": [
     "scroll",
@@ -48,9 +48,11 @@
   "scripts": {
     "build": "node build.mjs",
     "prepublishOnly": "npm run build",
-    "check": "npm run build && npm pack --dry-run"
+    "check": "npm run build && npm pack --dry-run",
+    "test": "npm run build && node --test --test-concurrency=1 test/starstruck.test.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1"
   }
 }

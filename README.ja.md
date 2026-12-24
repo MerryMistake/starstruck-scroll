@@ -165,6 +165,7 @@ const Page = () => {
 | --- | --- | --- |
 | `axis` | `'y'` | スクロールの向き。`'x'` で横スクロール。 |
 | `touchmode` | `true` | `false` で、ブラウザ本来のスクロールを使います（慣性スクロールにしない）。`position: sticky` / `fixed` や `window.scrollY` が普段どおり使え、自作のスクロールバーは出ません。`axis: 'x'` の時は `false` にしないでください。 |
+| `inertia` | `false` | `touchmode: false` と一緒に `true` にすると、ブラウザ本来のスクロールに慣性を付けます。[標準スクロールに慣性を付ける](#標準スクロールに慣性を付ける)を参照。 |
 | `keyboard` | `true` | `false` で、キーボード操作だけを止めます。 |
 | `classic` | `false` | `true` で、中身を `transform` ではなく `top` / `left` で動かします。`transform` に対応していないブラウザでは自動で `true` になります。 |
 | `friction` | `0.9` | 慣性の残り具合。`0` 以上 `1` 未満。`0` で慣性なし、`1` に近いほど長く滑ります。 |
@@ -175,6 +176,29 @@ const Page = () => {
 
 範囲外の値や、知らないオプション名を渡した時は、コンソールに警告を出して初期値を使います。
 
+### 標準スクロールに慣性を付ける
+
+```js
+const star = Starstruck({ touchmode: false, inertia: true })
+```
+
+ホイールは初期設定と同じように滑りますが、ブラウザの本物のスクロール位置を動かします。`position: sticky` / `fixed` や `window.scrollY`、それらを使うほかのライブラリもそのまま動きます。
+
+| | 初期設定 | `touchmode: false` | `touchmode: false` ＋ `inertia: true` |
+| --- | --- | --- | --- |
+| ホイール | 慣性あり | ブラウザ | 慣性あり |
+| タッチ | ライブラリの慣性 | ブラウザ | ブラウザ |
+| マウスでつかんで動かす | できる | できない | できない |
+| ページ内リンクと `scrollToPos()` | 慣性あり | ブラウザ | 慣性あり |
+| キーボード | ライブラリが動かす | ブラウザ | ブラウザ |
+| スクロールバー | ライブラリが付ける | ブラウザ | ブラウザ |
+| コンテンツの中の `position: sticky` / `fixed` | 効かない | 効く | 効く |
+
+- `friction`・`spring`・`speed` は、ホイールだけに効きます。タッチは、端末本来の慣性で動きます。
+- OS の「視差効果を減らす」設定が有効な時は、ホイールに慣性を付けません。
+- タッチでスクロールしている間、`pin()` で止めた要素が少し遅れて見えることがあります。このモードでは `position: sticky` を使ってください。
+- ページ全体に CSS の `scroll-snap-type` を指定している時は、一緒に使わないでください。
+
 ## 進み具合の決まり方
 
 `tween()` などの演出は、`view` に渡した要素を基準に、進み具合（0〜1）を決めます。
@@ -183,6 +207,37 @@ const Page = () => {
 - `view` の**終わり**が画面の先頭に来た時が **1**
 
 1 を過ぎると、最後の値のまま止まります。
+
+### 始まりと終わりの位置を変える
+
+`start` と `end` で、進み具合が 0 になる位置と 1 になる位置を選べます。「**`view` の中の位置、画面の中の位置**」の順に書き、その 2 つが重なった時を表します。
+
+```js
+// card が画面の下から入ってきた時から、card の中央が画面の中央に来るまで
+star.tween({
+	el: card,
+	view: card,
+	style: 'opacity: 0;',
+	to: [1],
+	start: 'top bottom',
+	end: 'center center',
+})
+```
+
+| 値 | 意味 |
+| --- | --- |
+| `top` / `left` | 先頭 |
+| `center` | 中央 |
+| `bottom` / `right` | 終わり |
+| `80%` | 先頭から測った、長さに対する割合 |
+| `100px` | 先頭からの距離 |
+
+- 初期値は `start: 'top top'`、`end: 'bottom top'` です。片方だけでも指定できます。
+- 2 つ目を省略すると、画面の先頭（横スクロールでは左端）になります。
+- `tween()`、`tweenAttr()`、`tweenColor()`、`scrollpath()`、`playImg()`（進み具合でコマを選ぶ時）、`attachClass()` / `dettachClass()`、`attachFn()`（`start` だけ）で使えます。
+- 演出で `view` 自身の位置が変わると、進み具合も変わります。動かない親要素を `view` にしてください。
+
+### ページの終わり
 
 ページの最後の要素は、画面の先頭まで来る前にスクロールが終わるので、1 まで進みません。コンテンツ全体で 0〜1 にしたい時は、`setEndPoint()` を呼んで、`view` に `star.endPoint` を渡します。
 
@@ -198,6 +253,8 @@ const Page = () => {
 | `destroy()` | 後片付けをします。タイマーを止め、イベントを外し、スクロールバーを消し、`<body>` とコンテナのスタイルを元に戻します。 |
 | `setEndPoint(containerSelector?, endPointSelector?)` | コンテンツ全体の終わりを表す要素を設定します。省略時は `('.starstruck', '.endPoint')`。設定した要素は `star.endPoint` で使えます。 |
 | `scrollToPos(px)` | ページの先頭（横スクロールでは左端）から、指定した位置まで移動します。 |
+| `pause()` / `resume()` | 利用者の操作（ホイール・タッチ・ドラッグ・キー・スクロールバー）によるスクロールを止める・再開する。[スクロールを止める](#スクロールを止める)を参照。 |
+| `isPaused()` | `pause()` で止めている間は `true` を返す。 |
 | `addLocalNav(className, events?)` | クラス `className` のリンク（`href="#id"`）を押すと、その id の要素まで移動するようにします。リンク先の要素が画面の先頭にある間、リンクにクラス `is-current` が付きます。URL の `#id` は書き換えますが、ブラウザの履歴は増やしません。`events` の初期値は `'click'`。 |
 | `getPos()` | 今のスクロール位置 `{ x, y }`。慣性スクロールでは中身を動かした量（下・右に進むとマイナス）、`touchmode: false` では `pageXOffset` / `pageYOffset` です。 |
 | `getViewPos(el)` | 要素の位置を、`getPos()` と同じ基準で返します。 |
@@ -286,6 +343,25 @@ star.scene({ el: box, view: section1, prop: 'top', unit: 'px', end: 300 }, 2)
 
 `end` を渡すと、値がそれ以上にならなくなります。
 
+#### `pin(options)`
+
+`view` が画面を通り過ぎる間、要素を画面の同じ位置に止めておきます（`position: sticky` のような動き）。コンテンツの中で `sticky` や `fixed` が効かない、慣性スクロールの時に使います。
+
+```html
+<section id="story" style="height: 300vh">
+	<div id="stage" style="height: 100vh">...</div>
+</section>
+```
+
+```js
+star.pin({ el: stage, view: story })
+```
+
+- `el` は `view` の中に置き、`view` を `el` より長くします。長さの差の分だけ、`el` が止まります。
+- `offset` で、画面の先頭から何 px の位置で止めるかを指定できます（初期値 `0`）。ヘッダーの分を空ける時などに使います。
+- `el` の CSS の `translate` プロパティを書き換えるので、`transform` は別に使えます。`translate` に対応していないブラウザでは `transform` を使います。
+- `touchmode: false` の時は、`position: sticky` のほうがなめらかです。
+
 #### `scrollpath(options, speed?, easing?)`
 
 SVG のパスに沿って要素を動かし、パスの向きに合わせて回転させます。基準になる `<textPath>` には、文字を 1 文字以上入れておきます（透明でかまいません）。
@@ -332,6 +408,12 @@ star.attachClass({ el: header, view: section2, value: 'is-dark', reset: true })
 
 `reset: true` で、`view` を通り過ぎたら元に戻します。
 
+要素が画面に入ってきた時にクラスを付けるには、`start` を使います。
+
+```js
+star.attachClass({ el: card, view: card, value: 'is-visible', start: 'top 80%' })
+```
+
 #### `attachFn(options)`
 
 `view` の先頭が画面の先頭に来た時に、関数を 1 回だけ呼びます。
@@ -341,6 +423,27 @@ star.attachFn({ view: section3, fn: () => console.log('section3') })
 ```
 
 同じ `view` と同じ関数の組み合わせでは、1 回だけ呼びます。`init()` に渡した関数の中で毎回 `() => ...` と書いても、2 回目以降は呼びません。もう一度呼べるようになるのは、`Starstruck()` から作り直した時です。
+
+### スクロールを止める
+
+モーダルを開いている間、後ろのページを止めておけます。
+
+```js
+const openModal = () => {
+	modal.hidden = false
+	star.pause()
+}
+const closeModal = () => {
+	modal.hidden = true
+	star.resume()
+}
+```
+
+- 動いている途中なら、その場で止まります。
+- モーダルの中にある、中でスクロールできる要素は動きます。
+- 止めている間も、`scrollToPos()` とページ内リンクではページが動きます。
+- 再生中の連番画像は、再生を続けます。
+- `touchmode: false` の時は、`<html>` に `overflow: hidden` を付け、`resume()` で元に戻します。
 
 ### そのほか
 
@@ -407,7 +510,9 @@ npm install
 npm run build
 ```
 
-`dist` に次のファイルができます。
+`npm test` で、ビルドしたあと、パソコンに入っている Chrome（なければ Edge）を使って自動テストをします。ほかの Chromium 系のブラウザを使う時は、環境変数 `BROWSER_PATH` に実行ファイルの場所を入れます。
+
+`npm run build` で、`dist` に次のファイルができます。
 
 | ファイル | 用途 |
 | --- | --- |
