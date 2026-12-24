@@ -1,5 +1,5 @@
 /*!
- * Starstruck (starstruck-scroll) v0.3.0
+ * Starstruck (starstruck-scroll) v0.4.0
  * (c) 2026 MerryMistake
  * Released under the MIT License.
  */
@@ -77,6 +77,8 @@ const Starstruck = function (option) {
         measured_last = new Set(), // 前のフレームで位置を測った要素（次のフレームで、まとめて先に測る）
         measured_now = new Set(), // 今のフレームで位置を測った要素
         pinned = new Map(), // pin() で止めている要素 → { shift, rect, natural }
+        flows = new Map(), // flow() で横に流している要素 → { stage, view, pos, distance, ... }
+        flow_observer = null, // flow() の要素の大きさが変わったことを知るため
         inertia = option.touchmode === false && option.inertia === true, // 標準スクロールモードで、ホイールに慣性を付けるか
         native_pos = 0, // 標準スクロールの慣性で、最後に動かした後の実際の位置（ほかの方法で動いたかを見分ける）
         paused = false, // pause() で、利用者の操作によるスクロールを止めているか
@@ -235,6 +237,15 @@ const Starstruck = function (option) {
                 el.style.removeProperty(instance.pinProperty());
             });
             pinned.clear();
+            if (flow_observer) {
+                flow_observer.disconnect();
+                flow_observer = null;
+            }
+            flows.forEach(function (st, el) {
+                el.style.removeProperty(instance.pinProperty());
+                st.view.style[key_size] = st.original;
+            });
+            flows.clear();
             measured_last.clear();
             measured_now.clear();
 
@@ -678,6 +689,7 @@ const Starstruck = function (option) {
         onFocusIn: function onFocusIn(e) {
             let el = e.target;
             if (!el || !el.getBoundingClientRect || !container.contains(el) || paused || isSwipe || isBarDrag) return;
+            if (instance.findFlow(el)) return; // flow() の中は、flow() で付けたイベントで動かす
             try {
                 if (!el.matches(":focus-visible")) return;
             } catch (err) { /* :focus-visible に未対応のブラウザでは常に動かす */ }
@@ -1196,7 +1208,7 @@ const Starstruck = function (option) {
         attachClass: function (obj) {
             if (!this.requireElements("attachClass", obj, ["el", "view"])) return;
             // start・end が指定された時は、その範囲で切り替える
-            if (obj.start !== undefined || obj.end !== undefined) {
+            if (obj.start !== undefined || obj.end !== undefined || this.getAxis(obj).cross) {
                 let gaps = this.getGaps(obj.view, obj);
                 obj.el.classList.toggle(obj.value, gaps.start >= 0 && !(obj.reset === true && gaps.end >= 0));
                 return;
@@ -1228,7 +1240,7 @@ const Starstruck = function (option) {
         dettachClass: function (obj) {
             if (!this.requireElements("dettachClass", obj, ["el", "view"])) return;
             // start・end が指定された時は、その範囲で切り替える
-            if (obj.start !== undefined || obj.end !== undefined) {
+            if (obj.start !== undefined || obj.end !== undefined || this.getAxis(obj).cross) {
                 let gaps = this.getGaps(obj.view, obj);
                 obj.el.classList.toggle(obj.value, !(gaps.start >= 0 && !(obj.reset === true && gaps.end >= 0)));
                 return;
@@ -1277,7 +1289,7 @@ const Starstruck = function (option) {
 
             let scrollPos = this.getFrameScroll(), // スクロール値を取得
                 viewPos = Math.floor(scrollPos + this.getRect(obj.view)[key_t_l]), // ビューポートの座標
-                reached = obj.start !== undefined ? this.getGaps(obj.view, obj).start >= 0 : scrollPos >= viewPos;
+                reached = obj.start !== undefined || this.getAxis(obj).cross ? this.getGaps(obj.view, obj).start >= 0 : scrollPos >= viewPos;
 
             if (reached) {
                 fired.add(key);
@@ -1766,6 +1778,7 @@ const Starstruck = function (option) {
          * 位置を測る（getBoundingClientRect）のは1回だけにする
          */
         getProgress: function getProgress(view, range) {
+            let axis = this.getAxis(range);
             if (range && (range.start !== undefined || range.end !== undefined)) {
                 let gaps = this.getGaps(view, range),
                     length = gaps.start - gaps.end; // 0 から 1 までに進む距離
@@ -1775,7 +1788,25 @@ const Starstruck = function (option) {
                 return gaps.start >= 0 ? 1 : 0;
             }
             let rect = this.getRect(view);
-            return -rect[key_t_l] / rect[key_size];
+            return -rect[axis.pos] / rect[axis.size];
+        },
+
+
+
+        /**
+         * 進み具合を、縦（y）と横（x）のどちらの位置で決めるか。axis を省略した時は、ページのスクロールの向き
+         * cross は、ページのスクロールと違う向きか（flow() で流している中の要素など）
+         */
+        getAxis: function getAxis(range) {
+            let name = range ? range.axis : undefined;
+            if (name !== undefined && name !== "x" && name !== "y") {
+                this.report("error", "axis:" + String(name), "\"axis\" must be \"x\" or \"y\", but got " + JSON.stringify(name) + ". The scroll direction of the page (\"" + key_axis + "\") is used instead.");
+                name = undefined;
+            }
+            if (name === undefined) name = key_axis;
+            return name === "y"
+                ? { pos: "top", size: "height", screen: window_height, cross: key_axis !== "y" }
+                : { pos: "left", size: "width", screen: window_width, cross: key_axis === "y" };
         },
 
 
@@ -1783,13 +1814,15 @@ const Starstruck = function (option) {
         /**
          * start・end の位置を、あと何px / 何px過ぎたかで返す（過ぎていればプラス）
          * @param {Element} view 基準の要素
-         * @param {object} range { start, end }。省略した方は、従来と同じ位置（start: "top top"、end: "bottom top"）
+         * @param {object} range { start, end, axis }。省略した方は、従来と同じ位置（start: "top top"、end: "bottom top"）
          */
         getGaps: function getGaps(view, range) {
             let rect = this.getRect(view),
-                screen = key_axis !== "y" ? window_width : window_height,
+                axis = this.getAxis(range),
                 gap = function (point) {
-                    return screen * point.screen + point.screen_px - (rect[key_t_l] + rect[key_size] * point.view + point.view_px);
+                    let left = axis.screen * point.screen + point.screen_px - (rect[axis.pos] + rect[axis.size] * point.view + point.view_px);
+                    // 流し終わった所でちょうど重なる時に、画面の座標の端数で「届いていない」とならないようにする
+                    return axis.cross && Math.abs(left) < 0.1 ? 0 : left;
                 };
             return {
                 start: gap(this.parseRange("start", range.start)),
@@ -2071,6 +2104,178 @@ const Starstruck = function (option) {
             }
         },
 
+        /**
+         * 縦に進むページの途中だけ、要素を横に流す（横スクロールのページでは、縦に流す）
+         * 画面に止める・流す長さを測る・区間の高さを決める・大きさが変わったら測り直す、をまとめて行う。
+         * 中の要素の演出は、その要素を view に渡して axis: "x" を付けると、横の位置で決まる。
+         * star.flow({
+         *     el: 横に流す要素（画面より長い、横並びの要素）,
+         *     view: 区間の要素（高さはこの関数が決める）,
+         *     stage: 画面に止める要素（省略時は el の親）,
+         *     offset: 80, // 画面の先頭から何pxの位置で止めるか（省略時は 0）
+         *     hold: 200 // 流し終わったあと、止めておく長さ（px。省略時は 0）
+         * }, "easeInOutSine");
+         */
+        flow: function flow(obj, easing) {
+            if (!this.requireElements("flow", obj, ["el", "view"])) return;
+            let el = obj.el,
+                view = obj.view,
+                stage = obj.stage === undefined ? el.parentElement : obj.stage;
+            if (obj.stage !== undefined && !this.requireElements("flow", obj, ["stage"])) return;
+            if (stage === view || stage === el || !view.contains(stage) || !stage.contains(el)) {
+                this.report("error", "flow:nest", "flow(): the elements must be nested as view > stage > el, for example <section id=\"view\"><div id=\"stage\"><div id=\"el\">...</div></div></section>. This call is skipped until it is fixed.", obj);
+                return;
+            }
+
+            let st = flows.get(el),
+                offset = +obj.offset || 0,
+                hold = Math.max(0, +obj.hold || 0);
+            if (!st) {
+                st = { stage: stage, view: view, pos: 0, distance: 0, hold: hold, offset: offset, ease: null, dirty: true, original: view.style[key_size] };
+                flows.set(el, st);
+                this.watchFlow(el, st);
+            }
+            st.offset = offset;
+            st.ease = this.getEasing(easing);
+            if (st.hold !== hold) {
+                st.hold = hold;
+                st.dirty = true;
+            }
+            if (st.dirty) this.measureFlow(el, st);
+
+            this.pin({ el: stage, view: view, offset: offset });
+
+            // 区間の中で進んだ割合だけ流す
+            let passed = offset - this.getRect(view)[key_t_l],
+                fraction = st.distance > 0 ? Math.min(1, Math.max(0, passed / st.distance)) : 0,
+                pos = -Math.round(st.distance * st.ease(fraction) * 100) / 100 || 0;
+            if (pos === st.pos) return;
+
+            let moved = pos - st.pos,
+                property = this.pinProperty(),
+                horizontal = key_axis === "y"; // 流す向き
+            st.pos = pos;
+            if (property === "translate") {
+                el.style.setProperty(property, horizontal ? pos + "px" : "0px " + pos + "px");
+            } else {
+                el.style.setProperty(property, (horizontal ? "translateX(" : "translateY(") + pos + "px)");
+            }
+
+            // このフレームで先に測ってある中の要素の位置も、流した分だけずらす（測り直すと、レイアウトの計算が増えるため）
+            if (frame_rects) {
+                frame_rects.forEach(function (rect, known) {
+                    if (!el.contains(known)) return;
+                    frame_rects.set(known, {
+                        left: rect.left + (horizontal ? moved : 0),
+                        top: rect.top + (horizontal ? 0 : moved),
+                        width: rect.width,
+                        height: rect.height
+                    });
+                });
+            }
+        },
+
+        // flow() で流す長さを測り、区間の高さ（止める要素の高さ + 流す長さ + 止めておく長さ）を決める
+        measureFlow: function measureFlow(el, st) {
+            let page = key_axis === "y" ? "Height" : "Width",
+                cross = key_axis === "y" ? "Width" : "Height",
+                stage_size = st.stage["offset" + page],
+                css = window.getComputedStyle(st.view),
+                edges = key_axis === "y" ? ["Top", "Bottom"] : ["Left", "Right"],
+                extra = 0; // box-sizing: border-box の時に足す、余白と枠線
+
+            st.dirty = false;
+            st.distance = Math.max(0, el["scroll" + cross] - st.stage["client" + cross]);
+            if (css.boxSizing === "border-box") {
+                edges.forEach(function (edge) {
+                    extra += (parseFloat(css["padding" + edge]) || 0) + (parseFloat(css["border" + edge + "Width"]) || 0);
+                });
+            }
+            st.view.style[key_size] = stage_size + st.distance + st.hold + extra + "px";
+
+            // 止める要素の大きさが区間に合わせて変わる作り（height: 100% など）だと、測るたびに伸び続けるので、元に戻して知らせる
+            if (Math.abs(st.stage["offset" + page] - stage_size) > 1) {
+                st.view.style[key_size] = st.original;
+                st.distance = 0;
+                this.report("error", "flow:stage-size", "flow(): the " + key_size + " of \"stage\" must not depend on \"view\". Give it its own " + key_size + ", such as " + key_size + ": 100v" + (key_axis === "y" ? "h" : "w") + ".", st.stage);
+            }
+            if (frame_rects) this.beginMeasure(); // 区間の長さが変わったので、位置を測り直させる
+        },
+
+        // flow() の要素を見張る。大きさが変わったら測り直し、中のリンクなどにフォーカスが移ったら見える所まで進む
+        watchFlow: function watchFlow(el, st) {
+            let remeasure = function () {
+                flows.forEach(function (each) { each.dirty = true; });
+                instance.wake();
+            };
+            if (window.ResizeObserver) {
+                if (!flow_observer) flow_observer = new ResizeObserver(remeasure);
+                flow_observer.observe(el);
+                flow_observer.observe(st.stage);
+            } else {
+                this.addEvent(window, "resize", remeasure);
+            }
+
+            // フォーカスやページ内検索で、ブラウザが止める要素の中を直接スクロールすると、流す位置とずれるので戻す
+            this.addEvent(st.stage, "scroll", function () {
+                instance.resetFlowScroll(st);
+            }, { passive: true });
+            this.addEvent(el, "focusin", function (e) {
+                if (paused || isSwipe || isBarDrag) return;
+                try {
+                    if (!e.target.matches(":focus-visible")) return; // マウスで押した時は動かさない
+                } catch (err) { /* :focus-visible に未対応のブラウザでは常に動かす */ }
+                instance.resetFlowScroll(st);
+                let axis = instance.getAxis({ axis: key_axis === "y" ? "x" : "y" }),
+                    rect = e.target.getBoundingClientRect(),
+                    shown = rect[axis.pos] >= 0 && rect[axis.pos] + rect[axis.size] <= axis.screen,
+                    view_rect = st.view.getBoundingClientRect(),
+                    inside = view_rect[key_t_l] <= st.offset + 1 && st.offset - view_rect[key_t_l] <= st.distance + st.hold + 1;
+                if (!shown || !inside) instance.scrollToPos(instance.getFlowGoal(e.target));
+            });
+        },
+
+        resetFlowScroll: function resetFlowScroll(st) {
+            if (st.stage.scrollLeft) st.stage.scrollLeft = 0;
+            if (st.stage.scrollTop) st.stage.scrollTop = 0;
+        },
+
+        // 要素が flow() で流している中にあれば、その流す要素を返す
+        findFlow: function findFlow(target) {
+            let found = null;
+            flows.forEach(function (st, el) {
+                if (el !== target && el.contains(target)) found = el;
+            });
+            return found;
+        },
+
+        // flow() で流している中の要素が、画面の中央に来る時のスクロール位置（ページの先頭からのpx）。中にない時は null
+        getFlowGoal: function getFlowGoal(target) {
+            let el = this.findFlow(target);
+            if (!el) return null;
+            let st = flows.get(el);
+            instance.resetFlowScroll(st);
+
+            let axis = instance.getAxis({ axis: key_axis === "y" ? "x" : "y" }),
+                rect = target.getBoundingClientRect(),
+                stage_rect = st.stage.getBoundingClientRect(),
+                away = rect[axis.pos] + rect[axis.size] / 2 - (stage_rect[axis.pos] + stage_rect[axis.size] / 2),
+                wanted = st.distance > 0 ? Math.min(1, Math.max(0, (away - st.pos) / st.distance)) : 0, // 流し終わりまでの割合
+                fraction = 0,
+                now = Starstruck.touch_mode === true ? -Starstruck.scroll[key_axis] : instance.getPos()[key_axis];
+            // イージングが付いている時は、その割合になる進み具合を探す
+            while (fraction < 1 && st.ease(fraction) < wanted) fraction += 0.01;
+            let low = Math.max(0, fraction - 0.01),
+                high = Math.min(1, fraction);
+            for (let i = 0; i < 12; i += 1) {
+                let middle = (low + high) / 2;
+                if (st.ease(middle) < wanted) low = middle; else high = middle;
+            }
+            return Math.round(now + st.view.getBoundingClientRect()[key_t_l] - st.offset + high * st.distance);
+        },
+
+
+
         // pin() で使う CSS プロパティ。translate なら、使う人が transform を別に使える。対応していないブラウザでは transform を使う
         pinProperty: function pinProperty() {
             return "translate" in container.style ? "translate" : "transform";
@@ -2107,6 +2312,7 @@ const Starstruck = function (option) {
                 view: obj.view,
                 start: obj.start,
                 end: obj.end,
+                axis: obj.axis,
                 attr: 'startOffset',
                 from: obj.from,
                 to: obj.to,
@@ -2212,8 +2418,12 @@ const Starstruck = function (option) {
             // （start・end がある時は、画面の外で範囲が終わることもあるので、コマを選ぶだけの時は画面外でも続ける）
             let area = this.getRect(obj.view || first),
                 viewport_size = key_axis !== "y" ? window_width : window_height,
-                ranged = !!obj.view && obj.loop !== true && obj.autoplay !== true && (obj.start !== undefined || obj.end !== undefined);
-            if (!ranged && !(area[key_t_l] < viewport_size && area[key_t_l] + area[key_size] > 0)) {
+                axis = this.getAxis(obj),
+                ranged = !!obj.view && obj.loop !== true && obj.autoplay !== true && (axis.cross || obj.start !== undefined || obj.end !== undefined),
+                visible = area[key_t_l] < viewport_size && area[key_t_l] + area[key_size] > 0;
+            // axis で違う向きが指定された時は、その向きでも画面に入っている時だけ再生する
+            if (axis.cross) visible = visible && area[axis.pos] < axis.screen && area[axis.pos] + area[axis.size] > 0;
+            if (!ranged && !visible) {
                 return;
             }
 
@@ -2286,6 +2496,17 @@ const Starstruck = function (option) {
                 // href="#" などリンク先がIDでない場合、
                 // #が削除されて空文字なのでbodyをターゲットにする
                 target_view = body;
+            }
+
+            // flow() で横に流している中の要素へは、それが画面の中央に来る所まで進む
+            let flow_goal = instance.getFlowGoal(target_view);
+            if (flow_goal !== null) {
+                if (e.type === "click") {
+                    e.preventDefault();
+                    instance.replaceHash(_scrollTo.link_target);
+                }
+                instance.scrollToPos(flow_goal);
+                return;
             }
 
             // 標準スクロールモード（touchmode: false）では、ブラウザ本来のリンクの移動に任せる
@@ -2625,7 +2846,7 @@ const Starstruck = function (option) {
          */
         isColorTurn: function isColorTurn(el, section, fraction) {
             let last = color_view.get(el); // 前回、色を書き込んだ区間
-            if (last && last.view === section.view && last.start === section.start && last.end === section.end) return true;
+            if (last && last.view === section.view && last.start === section.start && last.end === section.end && last.axis === section.axis) return true;
             if (last && last.view.isConnected) {
                 let distance = this.getGaps(last.view, last).start - this.getGaps(section.view, section).start, // プラスなら、前回の区間より後ろで始まる
                     last_started = this.getProgress(last.view, last) >= 0;
@@ -2636,7 +2857,7 @@ const Starstruck = function (option) {
                     return false; // まだ始まっていないので、始まっている区間か、もっと前の区間に任せる
                 }
             }
-            color_view.set(el, { view: section.view, start: section.start, end: section.end });
+            color_view.set(el, { view: section.view, start: section.start, end: section.end, axis: section.axis });
             return true;
         },
 

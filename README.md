@@ -235,6 +235,7 @@ star.tween({
 - The defaults are `start: 'top top'` and `end: 'bottom top'`. You can pass just one of them.
 - If you omit the second point, it is the top of the screen (the left edge for horizontal scrolling).
 - They work with `tween()`, `tweenAttr()`, `tweenColor()`, `scrollpath()`, `playImg()` (when choosing the frame from progress), `attachClass()` / `dettachClass()`, and `attachFn()` (`start` only).
+- Progress is based on the position along the scroll direction of the page. Pass `axis: 'x'` or `axis: 'y'` to change that. Use it for elements that move sideways inside [`flow()`](#flowoptions-easing).
 - If an animation changes the position of its own `view`, progress changes too. Use a parent element that does not move as `view`.
 
 ### The end of the page
@@ -361,6 +362,87 @@ star.pin({ el: stage, view: story })
 - `offset` sets the distance from the top of the screen in px (default `0`), for example to leave room for a header.
 - The library writes the CSS `translate` property of `el`, so you can still use `transform` on it. Browsers without `translate` use `transform` instead.
 - With `touchmode: false`, `position: sticky` is smoother.
+
+#### `flow(options, easing?)`
+
+Turns one section of a vertical page sideways. It keeps `stage` on screen and moves `el`. It also measures the distance, sets the height of `view`, and measures again when the screen or the content changes size.
+
+```html
+<div class="starstruck">
+	<section class="page">...</section>
+	<section id="story">
+		<div id="stage">
+			<div id="track">
+				<div class="card"><p>1</p></div>
+				<div class="card"><p>2</p></div>
+				<div class="card"><p>3</p></div>
+			</div>
+		</div>
+	</section>
+	<section class="page">...</section>
+</div>
+```
+
+```css
+.page {
+	height: 100vh;
+}
+#stage {
+	height: 100vh;
+	overflow: hidden;
+}
+#track {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 20vw;
+	box-sizing: border-box;
+	width: max-content;
+	height: 100%;
+	padding: 0 30vw;
+}
+.card {
+	width: 40vw;
+}
+```
+
+```js
+const track = document.getElementById('track')
+const story = document.getElementById('story')
+const cards = document.querySelectorAll('.card')
+
+star.init(() => {
+	// Keep the parent of track on screen, and move track sideways
+	star.flow({ el: track, view: story })
+
+	cards.forEach((card) => {
+		star.tween({
+			el: card.firstElementChild,
+			view: card,
+			axis: 'x', // Use the horizontal position of card
+			style: 'transform: translateY(100px); opacity: 0;',
+			to: [0, 1],
+			start: 'left right', // The left edge of card meets the right edge of the screen
+			end: 'center center', // The centers of card and the screen meet
+		})
+	})
+})
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `el` | (required) | Element to move sideways: a row wider than the screen (such as `width: max-content`) |
+| `view` | (required) | The section. **Its height is set by the library** |
+| `stage` | The parent of `el` | Element to keep on screen while `el` moves. Give it its own height, such as `100vh` |
+| `offset` | `0` | Distance from the top of the screen in px where `stage` stays |
+| `hold` | `0` | How long to stay after `el` has finished moving, in px of scrolling |
+
+- Put `stage` inside `view`, and `el` inside `stage`.
+- **Add `axis: 'x'` to animations of the elements inside.** Progress is then based on where each element actually is, sideways. Even with an easing on `flow()`, the animations inside stay in step.
+- Call `flow()` before the animations of the elements inside.
+- When focus moves to a link inside with the Tab key, or an in-page link (`addLocalNav()`) points to an element inside, the page scrolls to where that element is visible.
+- The library writes the CSS `translate` property of `el` and `stage`. `destroy()` restores everything, including the height of `view`.
+- On a horizontal page (`axis: 'x'`), `el` moves vertically. Add `axis: 'y'` to the animations inside.
 
 #### `scrollpath(options, speed?, easing?)`
 

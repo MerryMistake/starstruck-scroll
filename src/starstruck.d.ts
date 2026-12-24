@@ -141,6 +141,12 @@ export interface ViewRange {
 	 * 初期値 'bottom top'
 	 */
 	end?: string;
+	/**
+	 * Direction whose position decides progress. Pass 'x' for elements inside flow(), which move sideways. Default: the scroll direction of the page
+	 *
+	 * 進み具合を、どちらの向きの位置で決めるか。flow() で横に流れる中の要素には 'x' を渡す。省略時は、ページのスクロールの向き
+	 */
+	axis?: 'x' | 'y';
 }
 
 /**
@@ -268,7 +274,7 @@ export interface ClassOptions extends ViewRange {
  *
  * attachFn() の設定
  */
-export interface AttachFnOptions extends Pick<ViewRange, 'start'> {
+export interface AttachFnOptions extends Pick<ViewRange, 'start' | 'axis'> {
 	/**
 	 * Reference element. fn is called once, when its start reaches the top of the screen
 	 *
@@ -330,6 +336,44 @@ export interface PinOptions {
 	 * 画面の先頭（横スクロールでは左端）から何 px の位置で止めるか。初期値 0
 	 */
 	offset?: number;
+}
+
+/**
+ * Options for flow()
+ *
+ * flow() の設定
+ */
+export interface FlowOptions {
+	/**
+	 * Element to move sideways: a row wider than the screen (e.g. display: flex; width: max-content)
+	 *
+	 * 横に流す要素。画面より長い、横並びの要素（display: flex; width: max-content など）
+	 */
+	el: Target<HTMLElement>;
+	/**
+	 * Section that contains stage. Its height is set by the library
+	 *
+	 * stage を入れた区間の要素。高さはライブラリが決める
+	 */
+	view: Target<HTMLElement>;
+	/**
+	 * Element to keep on screen while el moves. Give it its own height, such as 100vh. Default: the parent of el
+	 *
+	 * 流している間、画面に止めておく要素。高さは 100vh などを自分で指定する。省略時は el の親
+	 */
+	stage?: Target<HTMLElement>;
+	/**
+	 * Distance from the top of the screen in px where stage stays. Default: 0
+	 *
+	 * 画面の先頭から何 px の位置で止めるか。初期値 0
+	 */
+	offset?: number;
+	/**
+	 * How long to stay after el has finished moving, in px of scrolling. Default: 0
+	 *
+	 * 流し終わったあと、止めておく長さ（スクロールの px）。初期値 0
+	 */
+	hold?: number;
 }
 
 /**
@@ -491,6 +535,14 @@ export interface StarstruckInstance {
 	 * view が画面を通り過ぎる間、el を画面の同じ位置に止めておく（position: sticky のような動き）
 	 */
 	pin(options: PinOptions): void;
+	/**
+	 * Turns one section of a vertical page sideways: keeps stage on screen, moves el, sets the height of view, and measures again when sizes change.
+	 * To animate elements inside, pass them as view with axis: 'x'
+	 *
+	 * 縦に進むページの途中だけを横に流す。stage を画面に止め、el を流し、view の高さを決め、大きさが変わったら測り直す。
+	 * 中の要素の演出は、その要素を view に渡して axis: 'x' を付ける
+	 */
+	flow(options: FlowOptions, easing?: Easing): void;
 	attachClass(options: ClassOptions): void;
 	dettachClass(options: ClassOptions): void;
 	attachFn(options: AttachFnOptions): void;

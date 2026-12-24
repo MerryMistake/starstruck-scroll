@@ -235,6 +235,7 @@ star.tween({
 - 初期値は `start: 'top top'`、`end: 'bottom top'` です。片方だけでも指定できます。
 - 2 つ目を省略すると、画面の先頭（横スクロールでは左端）になります。
 - `tween()`、`tweenAttr()`、`tweenColor()`、`scrollpath()`、`playImg()`（進み具合でコマを選ぶ時）、`attachClass()` / `dettachClass()`、`attachFn()`（`start` だけ）で使えます。
+- 進み具合は、ページのスクロールの向きの位置で決まります。`axis: 'x'` か `axis: 'y'` を渡すと、向きを変えられます。[`flow()`](#flowoptions-easing) で横に流れる中の要素に使います。
 - 演出で `view` 自身の位置が変わると、進み具合も変わります。動かない親要素を `view` にしてください。
 
 ### ページの終わり
@@ -361,6 +362,87 @@ star.pin({ el: stage, view: story })
 - `offset` で、画面の先頭から何 px の位置で止めるかを指定できます（初期値 `0`）。ヘッダーの分を空ける時などに使います。
 - `el` の CSS の `translate` プロパティを書き換えるので、`transform` は別に使えます。`translate` に対応していないブラウザでは `transform` を使います。
 - `touchmode: false` の時は、`position: sticky` のほうがなめらかです。
+
+#### `flow(options, easing?)`
+
+縦に進むページの途中だけを、横に流します。`stage` を画面に止め、`el` を横に流します。流す長さを測って `view` の高さを決め、画面や中身の大きさが変わったら測り直すところまで、すべて自動です。
+
+```html
+<div class="starstruck">
+	<section class="page">...</section>
+	<section id="story">
+		<div id="stage">
+			<div id="track">
+				<div class="card"><p>1</p></div>
+				<div class="card"><p>2</p></div>
+				<div class="card"><p>3</p></div>
+			</div>
+		</div>
+	</section>
+	<section class="page">...</section>
+</div>
+```
+
+```css
+.page {
+	height: 100vh;
+}
+#stage {
+	height: 100vh;
+	overflow: hidden;
+}
+#track {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 20vw;
+	box-sizing: border-box;
+	width: max-content;
+	height: 100%;
+	padding: 0 30vw;
+}
+.card {
+	width: 40vw;
+}
+```
+
+```js
+const track = document.getElementById('track')
+const story = document.getElementById('story')
+const cards = document.querySelectorAll('.card')
+
+star.init(() => {
+	// track の親を画面に止めて、track を横に流す
+	star.flow({ el: track, view: story })
+
+	cards.forEach((card) => {
+		star.tween({
+			el: card.firstElementChild,
+			view: card,
+			axis: 'x', // card の横の位置で決める
+			style: 'transform: translateY(100px); opacity: 0;',
+			to: [0, 1],
+			start: 'left right', // card の左端が、画面の右端に来た時
+			end: 'center center', // card の中央が、画面の中央に来た時
+		})
+	})
+})
+```
+
+| オプション | 初期値 | 内容 |
+| --- | --- | --- |
+| `el` | （必須） | 横に流す要素。画面より長い横並びの要素（`width: max-content` など） |
+| `view` | （必須） | 区間の要素。**高さはライブラリが決めます** |
+| `stage` | `el` の親 | 流している間、画面に止めておく要素。高さは `100vh` などを自分で指定します |
+| `offset` | `0` | 画面の先頭から何 px の位置で止めるか |
+| `hold` | `0` | 流し終わったあと、止めておく長さ（スクロールの px） |
+
+- `view` の中に `stage`、その中に `el` を置きます。
+- **中の要素の演出には `axis: 'x'` を付けます。** 進み具合が、要素の実際の横の位置で決まります。そのため、`flow()` にイージングを付けても、中の演出はずれません。
+- `flow()` は、中の要素の演出より先に呼びます。
+- 中のリンクなどに Tab キーで移った時と、中の要素へのページ内リンク（`addLocalNav()`）を押した時は、その要素が見える所まで進みます。
+- `el` と `stage` の CSS の `translate` プロパティを書き換えます。`destroy()` で、`view` の高さも含めて元に戻ります。
+- 横スクロールのページ（`axis: 'x'`）では、縦に流れます。中の要素には `axis: 'y'` を付けます。
 
 #### `scrollpath(options, speed?, easing?)`
 

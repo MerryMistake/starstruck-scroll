@@ -1,19 +1,30 @@
 // 自動テスト（npm test で動かす）
 // パソコンに入っている Chrome（なければ Edge）を画面なしで動かして、配布物（dist/starstruck.min.js）を確かめる。
-// ほかのブラウザを使う時は、環境変数 BROWSER_PATH に実行ファイルの場所を入れる
+// ほかの Chrome 系のブラウザを使う時は、環境変数 BROWSER_PATH に実行ファイルの場所を入れる。
+// 環境変数 BROWSER に firefox を入れると、パソコンに入っている Firefox で、webkit を入れると、playwright の WebKit（Safari と同じ系統）で確かめる
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { chromium, firefox, webkit } from 'playwright-core';
 
 const lib = await readFile(new URL('../dist/starstruck.min.js', import.meta.url), 'utf8');
 let browser;
+const CHROMIUM = !process.env.BROWSER; // Chrome・Edge で動かしているか
+// リンクに tabindex="0" を付けているのは、Safari 系では、初期設定だと Tab でリンクに止まらないため
 
 // 時間を短くするため、4つずつ並べて動かす（ページは別々なので、互いに影響しない）
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 
 before(async () => {
+	if (process.env.BROWSER === 'firefox') {
+		browser = await firefox.launch({ channel: 'moz-firefox' });
+		return;
+	}
+	if (process.env.BROWSER === 'webkit') {
+		browser = await webkit.launch();
+		return;
+	}
 	const candidates = process.env.BROWSER_PATH
 		? [{ executablePath: process.env.BROWSER_PATH }]
 		: [{ channel: 'chrome' }, { channel: 'msedge' }];
@@ -45,6 +56,13 @@ const open = async (setup, { options = {}, html = '', reducedMotion = 'no-prefer
 		<section id="s2"><div id="pin" class="box"></div></section>
 		<section id="s3"></section><section id="s4"></section><section id="s5"></section>
 		<div class="endPoint"></div></div>`);
+	if (!CHROMIUM && reducedMotion === 'reduce') {
+		// 「視差効果を減らす」の設定を変えられないブラウザがあるので、設定を読む所を置き換える
+		await page.evaluate(() => {
+			const original = window.matchMedia.bind(window);
+			window.matchMedia = (query) => (query.includes('prefers-reduced-motion') ? { matches: true } : original(query));
+		});
+	}
 	await page.addScriptTag({ content: lib });
 	await page.evaluate(([options, code]) => {
 		window.$ = (id) => document.getElementById(id);
@@ -85,7 +103,7 @@ const top = (page, id) => page.evaluate((i) => Math.round(document.getElementByI
 const wheel = async (page, x = 300, y = 500) => {
 	await page.mouse.move(x, y);
 	await page.mouse.wheel(0, 100);
-	await page.waitForTimeout(80);
+	await page.waitForTimeout(CHROMIUM ? 80 : 400); // Firefox は、動き始めるまでに少しかかることがある
 	await idle(page);
 };
 
@@ -156,6 +174,7 @@ for (const [name, options] of Object.entries(modes)) {
 		assert.equal(await position(page), 0);
 		await scrollTo(page, 700); // プログラムからは動かせる
 		assert.equal(await position(page), 700);
+		await page.waitForTimeout(300); // Firefox は、なめらかな移動が終わった直後のホイールを取りこぼす（ライブラリのないページでも同じ）
 		await page.evaluate(() => star.resume());
 		await wheel(page);
 		assert.ok(await position(page) > 700);
@@ -212,7 +231,8 @@ test('ほかの演出で view が動いても、止まった時には正しい�
 	await close();
 });
 
-test('位置の測定は、演出の数が増えても1フレームに1回のレイアウトで済む', async () => {
+// レイアウトの回数は、Chrome 系でしか測れない
+if (CHROMIUM) test('位置の測定は、演出の数が増えても1フレームに1回のレイアウトで済む', async () => {
 	const { page, close } = await open(() => {
 		const els = [];
 		for (let i = 0; i < 300; i += 1) {
@@ -253,7 +273,7 @@ test('入れ子のスクロール・Ctrl＋ホイール・右ドラッグでは�
 });
 
 test('左ドラッグ・キー・Tab でのフォーカスで動く', async () => {
-	const { page, close } = await open(() => () => {}, { html: '<a id="far" href="#s5" style="position: absolute; top: 900px">link</a>' });
+	const { page, close } = await open(() => () => {}, { html: '<a id="far" href="#s5" tabindex="0" style="position: absolute; top: 900px">link</a>' });
 	await page.keyboard.press('End');
 	await page.waitForTimeout(80);
 	await idle(page);
@@ -282,6 +302,198 @@ test('横スクロールでも、tween・start / end・pin が動く', async () 
 	await scrollTo(page, 1200); // s2 の左端は -200。800 / 1600 進んだところ
 	assert.equal(await css(page, 'box', 'top'), '80px');
 	assert.equal(await page.evaluate(() => Math.round($('pin').getBoundingClientRect().left)), 0);
+	await close();
+});
+
+test('縦のページの途中だけ横に流し、中の要素を横の位置に合わせて動かせる', async () => {
+	// 600px の舞台を 1400px 流す。箱は横の 900px の所にあるので、300 で右から入り、950 で左へ抜ける
+	const { page, close } = await open(() => {
+		const [story, stage, box] = [$('s2'), $('pin'), $('box')];
+		stage.style.cssText = 'width: 100%; height: 600px; overflow: hidden';
+		stage.innerHTML = '<div id="track" style="position: relative; width: 2000px; height: 100%"></div>';
+		box.style.cssText = 'position: absolute; left: 900px';
+		$('track').append(box);
+		story.style.height = '2000px';
+		return () => {
+			star.pin({ el: stage, view: story });
+			star.tween({ el: $('track'), view: story, style: 'transform: translateX(0px);', to: [-1400], end: '1400px top' });
+			star.tween({ el: box, view: story, style: 'top: 0px;', to: [100], start: '900px 600px', end: '950px 0px' });
+		};
+	});
+	for (const [pos, left, want] of [[1300, 600, '0px'], [1625, 275, '50px'], [1950, -50, '100px']]) {
+		await scrollTo(page, pos);
+		assert.equal(await page.evaluate(() => Math.round($('box').getBoundingClientRect().left)), left);
+		assert.equal(await css(page, 'box', 'top'), want);
+		assert.equal(await top(page, 'pin'), 0);
+	}
+	await close();
+});
+
+// 600px の舞台で、2000px の帯を流す。箱は 900〜950px、リンクは 1500px の所にある
+const flowSetup = (extra, easing) => `() => {
+	const [story, stage, box] = [$('s2'), $('pin'), $('box')];
+	stage.style.cssText = 'width: 100%; height: 600px; overflow: hidden';
+	stage.innerHTML = '<div id="track" style="position: relative; width: 2000px; height: 100%"><a id="link" href="#" tabindex="0" style="position: absolute; left: 1500px; width: 100px">link</a></div>';
+	box.style.cssText = 'position: absolute; left: 900px';
+	$('track').append(box);
+	window.hits = 0;
+	return () => {
+		star.flow({ el: $('track'), view: story, ${extra} }, ${easing});
+		const range = { view: box, axis: 'x', start: 'left right', end: 'right left' };
+		star.tween({ el: box, style: 'top: 0px;', to: [100], ...range });
+		star.tweenAttr({ el: box, attr: 'data-x', from: '0', to: [200], ...range });
+		star.tweenColor({ el: box, from: '#000000', to: '#646464', ...range });
+		star.attachClass({ el: box, value: 'in', reset: true, ...range });
+		star.attachFn({ view: box, axis: 'x', start: 'center center', fn: () => { window.hits += 1; } });
+	};
+}`;
+const boxState = (page) => page.evaluate(() => {
+	const box = $('box'), rect = box.getBoundingClientRect();
+	return { left: Math.round(rect.left) + 0, top: Math.round($('pin').getBoundingClientRect().top) + 0, style: parseFloat(box.style.top), attr: parseFloat(box.dataset.x), color: box.style.backgroundColor, on: box.classList.contains('in'), hits: window.hits };
+});
+
+for (const [name, options] of [['初期設定', {}], ['classic', { classic: true }], ['標準', { touchmode: false }], ['標準＋慣性', { touchmode: false, inertia: true }]]) {
+	test(`${name}：flow の中の要素を、axis: 'x' で横の位置に合わせて動かせる`, async () => {
+		const { page, logs, close } = await open(flowSetup('hold: 100'), { options });
+		assert.equal(await page.evaluate(() => $('s2').offsetHeight), 2100); // 600 + 1400 + 100
+		await scrollTo(page, 1200);
+		assert.deepEqual(await boxState(page), { left: 700, top: 0, style: 0, attr: 0, color: 'rgb(0, 0, 0)', on: false, hits: 0 });
+		await scrollTo(page, 1625);
+		assert.deepEqual(await boxState(page), { left: 275, top: 0, style: 50, attr: 100, color: 'rgb(50, 50, 50)', on: true, hits: 1 });
+		await scrollTo(page, 2450); // 流し終わって、止めている間
+		assert.deepEqual(await boxState(page), { left: -500, top: 0, style: 100, attr: 200, color: 'rgb(100, 100, 100)', on: false, hits: 1 });
+		await scrollTo(page, 1625);
+		assert.deepEqual(await boxState(page), { left: 275, top: 0, style: 50, attr: 100, color: 'rgb(50, 50, 50)', on: true, hits: 1 });
+		assert.deepEqual(logs, []);
+		await page.evaluate(() => star.destroy());
+		assert.deepEqual(await page.evaluate(() => [$('s2').style.height, $('track').style.translate, $('pin').style.translate]), ['', '', '']);
+		await close();
+	});
+}
+
+for (const [name, options] of [['初期設定', {}], ['標準', { touchmode: false }]]) {
+	test(`${name}：flow の中で、scrollpath と playImg も axis: 'x' で横の位置に合わせて動く`, async () => {
+		const { page, logs, close } = await open(() => {
+			$('pin').style.cssText = 'width: 100%; height: 600px; overflow: hidden';
+			$('pin').innerHTML = `<div id="track" style="position: relative; width: 2000px; height: 100%">
+				<div id="card" style="position: absolute; left: 900px; width: 50px; height: 50px"></div>
+				<svg width="400" height="100"><path id="route" d="M0,50 H400" /><text font-size="1"><textPath id="tp" href="#route" startOffset="0%">.</textPath></text><rect id="plane" width="1" height="1" /></svg>
+				<i class="frame"></i><i class="frame"></i><i class="frame"></i><i class="frame"></i><i class="frame"></i>
+				<b class="loop"></b><b class="loop"></b><b class="loop"></b></div>`;
+			const frames = document.querySelectorAll('.frame'), loop = document.querySelectorAll('.loop');
+			return () => {
+				star.flow({ el: $('track'), view: $('s2') });
+				const range = { view: $('card'), axis: 'x', start: 'left right', end: 'right left' };
+				star.scrollpath({ el: $('plane'), txtPath: $('tp'), from: '0%', to: [80], ...range });
+				star.playImg({ el: frames, ...range });
+				star.playImg({ el: loop, view: $('card'), axis: 'x', loop: true });
+			};
+		}, { options });
+		const state = () => page.evaluate(() => ({
+			offset: parseFloat($('tp').getAttribute('startOffset')),
+			x: Math.round(Number($('plane').getAttribute('x'))) + 0,
+			shown: [...document.querySelectorAll('.frame')].findIndex((el) => el.style.visibility === 'visible'),
+		}));
+		const loopMoves = async () => {
+			const read = () => page.evaluate(() => document.querySelector('.loop').dataset.current);
+			const seen = new Set();
+			for (let i = 0; i < 8; i += 1) { seen.add(await read()); await page.waitForTimeout(23); }
+			return seen.size > 1;
+		};
+		const go = async (pos) => { // ループ再生中は止まらないので、時間で待つ
+			await page.evaluate((p) => star.scrollToPos(p), pos);
+			await page.waitForTimeout(1500);
+		};
+		await go(1200); // カードは、まだ画面の右の外
+		assert.deepEqual(await state(), { offset: 0, x: 0, shown: 0 });
+		assert.equal(await loopMoves(), false, '画面の横の外では、ループ再生しない');
+		await go(1625); // ちょうど真ん中
+		assert.deepEqual(await state(), { offset: 40, x: 160, shown: 3 });
+		assert.equal(await loopMoves(), true, '画面の中では、ループ再生する');
+		await go(2100); // 左へ抜けた後
+		assert.deepEqual(await state(), { offset: 80, x: 320, shown: 4 });
+		assert.equal(await loopMoves(), false, '抜けた後は、ループ再生しない');
+		assert.deepEqual(logs, []);
+		await close();
+	});
+}
+
+test('flow にイージングを付けても、中の演出は見た目の位置と合う。スクロール中もずれない', async () => {
+	const { page, close } = await open(flowSetup('', "'easeInOutCubic'"));
+	const gap = () => page.evaluate(() => {
+		const left = $('box').getBoundingClientRect().left;
+		return Math.abs(Math.min(1, Math.max(0, (600 - left) / 650)) * 100 - parseFloat($('box').style.top));
+	});
+	for (const pos of [1300, 1600, 1800, 2100]) {
+		await scrollTo(page, pos);
+		assert.ok(await gap() < 1.01, `${pos}`);
+	}
+	const worst = await page.evaluate(async () => {
+		let max = 0;
+		star.scrollToPos(1000);
+		for (let i = 0; i < 40; i += 1) {
+			await new Promise(requestAnimationFrame);
+			const left = $('box').getBoundingClientRect().left;
+			max = Math.max(max, Math.abs(Math.min(1, Math.max(0, (600 - left) / 650)) * 100 - parseFloat($('box').style.top)));
+		}
+		return max;
+	});
+	assert.ok(worst < 1.01, `動いている間のずれ ${worst}`);
+	await close();
+});
+
+test('flow は、中身や画面の大きさが変わったら測り直す', async () => {
+	const { page, close } = await open(flowSetup(''));
+	assert.equal(await page.evaluate(() => $('s2').offsetHeight), 2000);
+	await page.evaluate(() => { $('track').style.width = '2500px'; });
+	await page.waitForTimeout(100);
+	await idle(page);
+	assert.equal(await page.evaluate(() => $('s2').offsetHeight), 2500);
+	await page.evaluate(() => { $('pin').parentElement.parentElement.style.width = '500px'; $('pin').style.width = '500px'; });
+	await page.waitForTimeout(100);
+	await idle(page);
+	assert.equal(await page.evaluate(() => $('s2').offsetHeight), 2600);
+	await close();
+});
+
+for (const [name, options] of [['初期設定', {}], ['標準', { touchmode: false }]]) {
+	test(`${name}：flow の中のリンクにフォーカスが移ると、見える所まで流れる`, async () => {
+		const { page, close } = await open(flowSetup(''), { options, reducedMotion: 'reduce' });
+		await page.keyboard.press('Tab');
+		await page.waitForTimeout(400);
+		await idle(page);
+		assert.deepEqual(await page.evaluate(() => [document.activeElement.id, Math.round($('link').getBoundingClientRect().left), $('pin').scrollLeft]), ['link', 250, 0]);
+		await close();
+	});
+}
+
+test('flow の使い方が違う時は、コンソールで知らせて、伸び続けない', async () => {
+	const { page, logs, close } = await open(() => {
+		$('pin').style.cssText = 'height: 100%; width: 100%';
+		$('pin').innerHTML = '<div id="track" style="width: 2000px">x</div>';
+		return () => {
+			star.flow({ el: $('track'), view: $('s2') });
+			star.flow({ el: $('pin'), view: $('s2') });
+			star.tween({ el: $('box'), view: $('s1'), axis: 'z', style: 'top: 0px;', to: [100] });
+		};
+	});
+	assert.equal(await page.evaluate(() => $('s2').offsetHeight), 1000);
+	assert.equal(logs.length, 3);
+	assert.match(logs.join(), /must not depend on "view"/);
+	assert.match(logs.join(), /view > stage > el/);
+	assert.match(logs.join(), /"axis" must be "x" or "y"/);
+	await close();
+});
+
+test('横スクロールのページでは、flow は縦に流れる', async () => {
+	const { page, close } = await open(() => {
+		$('pin').style.cssText = 'width: 600px; height: 600px; overflow: hidden';
+		$('pin').innerHTML = '<div id="track" style="position: relative; height: 1600px"></div>';
+		return () => star.flow({ el: $('track'), view: $('s2') });
+	}, { options: { axis: 'x' } });
+	assert.equal(await page.evaluate(() => $('s2').offsetWidth), 1600);
+	await scrollTo(page, 1400);
+	assert.deepEqual(await page.evaluate(() => { const r = $('track').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }), [0, -400]);
 	await close();
 });
 
@@ -453,6 +665,6 @@ test('inertia を初期設定で渡すと、警告を出す', async () => {
 	await close();
 });
 
-describe('starstruck', { concurrency: 4 }, () => {
+describe('starstruck', { concurrency: CHROMIUM ? 4 : 1 }, () => {
 	cases.forEach(([name, fn]) => it(name, fn));
 });
