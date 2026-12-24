@@ -1,5 +1,5 @@
 /*!
- * Starstruck (starstruck-scroll) v0.4.1
+ * Starstruck (starstruck-scroll) v0.5.0
  * (c) 2026 MerryMistake
  * Released under the MIT License.
  */
@@ -66,6 +66,7 @@ const Starstruck = function (option) {
         instance = null, // このStarstruck()が返すオブジェクト（destroy()で自分だけを片付けるために使う）
         destroyed = false, // destroy()済みか
         listeners = [], // addEventで登録したイベント（destroy()でまとめて外す）
+        touch_axis = null, // 今の指の動きで、x・y のどちらを読むか（向きが決まるまでは null）
         touch_samples = [], // ドラッグ中の指の位置と時刻 { t, pos }（離した時の慣性の速さの計算に使う）
         play_img_state = new WeakMap(), // playImgの画像の組ごとの状態（表示中のコマなど）
         template_cache = new Map(), // tween系の文字列を数値とそれ以外に分けた結果（文字列 → { segs, nums }）
@@ -89,6 +90,7 @@ const Starstruck = function (option) {
         failed_handlers = new WeakSet(), // エラーをもうコンソールに出したハンドラ（同じハンドラのエラーは1回だけ出す）
         resize_observer = null,
         added_horizontal_class = false, // bodyに is-horizontal を付けたか
+        original_overscroll = null, // 書き換える前の <html> の overscroll-behavior-y（横スクロールの時だけ書き換える）
         original_style = { // 書き換える前のスタイル（destroy()で元に戻す）
             body: body.style.cssText,
             container: container.style.cssText
@@ -268,6 +270,7 @@ const Starstruck = function (option) {
             body.style.cssText = original_style.body;
             container.style.cssText = original_style.container;
             if (added_horizontal_class) body.classList.remove("is-horizontal");
+            if (original_overscroll !== null) document.documentElement.style.overscrollBehaviorY = original_overscroll;
 
             // すでに次の Starstruck() が作られている場合は、そちらの状態を消さない
             if (Starstruck.prototype === instance) {
@@ -752,6 +755,12 @@ const Starstruck = function (option) {
                 added_horizontal_class = true;
             }
 
+            // 横スクロールでは、指を下に動かすと前に戻る。その時に、ブラウザが「下に引いて再読み込み」を始めないようにする
+            if (key_axis === "x" && Starstruck.touch_mode === true && original_overscroll === null) {
+                original_overscroll = document.documentElement.style.overscrollBehaviorY || "";
+                document.documentElement.style.overscrollBehaviorY = "contain";
+            }
+
             if (!init.setListener) {
                 // 初回呼び出し時にタッチムーブイベントをセット
                 // 標準スクロールモードでは、タッチやドラッグはブラウザに任せるので付けない
@@ -1023,6 +1032,7 @@ const Starstruck = function (option) {
             Starstruck.vx = 0;
 
             // 指を離した時の慣性の速さを計算するため、指の位置と時刻を記録していく
+            touch_axis = null;
             touch_samples.length = 0;
             touch_samples.push({ t: this.now(), pos: getTouch[key_axis] });
 
@@ -1065,6 +1075,34 @@ const Starstruck = function (option) {
 
 
 
+        /**
+         * 今の指の動きで、x・y のどちらを読むかを返す（まだ向きが決まらない時は null）
+         * 横スクロールでは、指を縦に動かしても進める（上に動かすと先へ、下に動かすと前へ）。ホイールの縦の動きで横に進むのと同じ
+         * 動き始めの向きで決めて、指を離すまで変えない。マウスのドラッグと、縦スクロールでは、いつもスクロールの向きを読む
+         */
+        getTouchAxis: function getTouchAxis(e, getTouch) {
+            let slop = 4; // これより小さい動き（px）では、まだ向きを決めない
+            if (touch_axis !== null) return touch_axis;
+            if (key_axis === "y" || e.type !== "touchmove") {
+                touch_axis = key_axis;
+                return touch_axis;
+            }
+
+            let dx = Math.abs(getTouch.x - Starstruck.touch.startX),
+                dy = Math.abs(getTouch.y - Starstruck.touch.startY);
+            if (Math.max(dx, dy) < slop) return null;
+
+            touch_axis = dy > dx ? "y" : "x";
+            if (touch_axis === "y") {
+                // 離した時の速さを縦の動きで計算するため、指を置いた時の記録を縦の位置に置き換える
+                touch_samples.length = Math.min(1, touch_samples.length);
+                if (touch_samples[0]) touch_samples[0].pos = Starstruck.touch.startY;
+            }
+            return touch_axis;
+        },
+
+
+
         touchMove: function (e) {
             e = e || window.event;
             // e.preventDefault(); // デフォルトのスクロール動作をキャンセル
@@ -1085,19 +1123,21 @@ const Starstruck = function (option) {
                 }
                 state = "touchmove";
             } else if (state === "touchmove") {
-                let getTouch = self.getTouch(e);
+                let getTouch = self.getTouch(e),
+                    axis = self.getTouchAxis(e, getTouch);
+                if (axis === null) return; // 向きが決まった時に、ここまでの分もまとめて動かす
 
-                Starstruck.scroll.targetX = Starstruck.scroll.x + (getTouch.x - Starstruck.touch.oldX);
-                Starstruck.scroll.targetY = Starstruck.scroll.y + (getTouch.y - parseInt(Starstruck.touch.oldY));
+                let old = axis === "x" ? Starstruck.touch.oldX : Starstruck.touch.oldY;
+
+                Starstruck.scroll[key_target_axis] = Starstruck.scroll[key_axis] + (getTouch[axis] - old);
 
                 // 指の位置と時刻を記録する（古いものは捨てる）
-                touch_samples.push({ t: self.now(), pos: getTouch[key_axis] });
+                touch_samples.push({ t: self.now(), pos: getTouch[axis] });
                 if (touch_samples.length > 20) touch_samples.shift();
 
                 self.wake(); // ドラッグ中なのでタイマーを動かす
 
-                Starstruck.scroll.x = Starstruck.scroll.targetX; // タッチムーブ時はそのまま代入
-                Starstruck.scroll.y = Starstruck.scroll.targetY; // タッチムーブ時はそのまま代入
+                Starstruck.scroll[key_axis] = Starstruck.scroll[key_target_axis]; // タッチムーブ時はそのまま代入
 
                 // 次の呼び出しで使えるよう値を更新
                 Starstruck.touch.oldX = Math.round(getTouch.x);
@@ -1890,7 +1930,7 @@ const Starstruck = function (option) {
 
             if (fraction <= 1) {
                 done.delete(kind);
-                return fraction < 0.01 ? 0 : fraction;
+                return Math.max(0, fraction);
             }
             if (done.has(kind)) return null;
             done.add(kind);

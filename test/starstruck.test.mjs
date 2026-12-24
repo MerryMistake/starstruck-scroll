@@ -203,6 +203,42 @@ test('pause のまま destroy しても、html のスタイルが戻る', async 
 	await close();
 });
 
+for (const [name, options] of Object.entries({ 初期設定: {}, 標準スクロール: NATIVE })) {
+	test(`${name}：区間に入ってすぐ（1% 未満）から、スクロールした分だけ動く`, async () => {
+		const { page, logs, close } = await open(() => () => {
+			const view = $('s1');
+			star.tween({ el: $('box'), view, style: 'left: 0px;', to: [1000] });
+			star.tweenAttr({ el: $('line'), view, attr: 'stroke-dashoffset', from: '0', to: [1000] });
+			star.tweenColor({ el: $('color'), view, from: '#000000', to: '#ffffff' });
+			star.scrollpath({ el: $('plane'), txtPath: $('tp'), view, from: '0%', to: [50] });
+		}, {
+			options,
+			html: `<div id="color"></div><svg width="400" height="50" viewBox="0 0 400 50">
+				<path id="line" d="M0,25 L400,25" />
+				<text font-size="1"><textPath id="tp" href="#line" startOffset="0%">.</textPath></text>
+				<rect id="plane" width="1" height="1" /></svg>`,
+		});
+		const state = () => page.evaluate(() => [
+			parseFloat($('box').style.left),
+			parseFloat($('line').getAttribute('stroke-dashoffset')),
+			+getComputedStyle($('color')).backgroundColor.match(/\d+/)[0],
+			parseFloat($('tp').getAttribute('startOffset')),
+		]);
+		assert.deepEqual(await state(), [0, 0, 0, 0]);
+		// 1000px の区間の 5px（0.5%）。1% になるまで 0 のままだと、1% の所で急に飛んで見える
+		await scrollTo(page, 5);
+		const [left, dash, color, offset] = await state();
+		assert.ok(Math.abs(left - 5) < 0.01, `tween ${left}`);
+		assert.ok(Math.abs(dash - 5) < 0.01, `tweenAttr ${dash}`);
+		assert.equal(color, 1); // 255 の 0.5%
+		assert.ok(Math.abs(offset - 0.25) < 0.001, `scrollpath ${offset}`);
+		await scrollTo(page, 0);
+		assert.deepEqual(await state(), [0, 0, 0, 0]);
+		assert.deepEqual(logs, []);
+		await close();
+	});
+}
+
 test('区間をつないだ tween は、飛び越えても今いる区間の値になる（呼ぶ順番によらない）', async () => {
 	for (const reverse of [false, true]) {
 		const { page, close } = await open(reverse
@@ -736,6 +772,112 @@ test('inertia を初期設定で渡すと、警告を出す', async () => {
 	const { logs, close } = await open(() => () => {}, { options: { inertia: true } });
 	assert.equal(logs.length, 1);
 	assert.match(logs[0], /"inertia" only works with "touchmode: false"/);
+	await close();
+});
+
+// 指の動きを再現する。points は指の位置 [x, y] の並び。最後の位置で少し止めてから離すので、慣性は付かない（fling を true にすると、すぐに離す）
+const swipe = async (page, points, { id = '', fling = false, type = 'touch' } = {}) => {
+	await page.evaluate(async ([points, id, fling, type]) => {
+		const target = id ? $(id) : document.body;
+		const fire = (name, [x, y]) => {
+			let e;
+			if (type === 'mouse') {
+				e = new MouseEvent({ start: 'mousedown', move: 'mousemove', end: 'mouseup' }[name], { bubbles: true, clientX: x, clientY: y, button: 0 });
+			} else {
+				// Touch を作れないブラウザ（Firefox・WebKit のパソコン版）でも動くように、ライブラリが読む値だけを持たせる
+				e = new Event('touch' + name, { bubbles: true, cancelable: true });
+				e.changedTouches = [{ clientX: x, clientY: y }];
+			}
+			target.dispatchEvent(e);
+		};
+		fire('start', points[0]);
+		for (const p of points.slice(1)) {
+			await new Promise(requestAnimationFrame);
+			fire('move', p);
+		}
+		if (!fling) await new Promise((r) => setTimeout(r, 150));
+		fire('end', points.at(-1));
+	}, [points, id, fling, type]);
+	await idle(page);
+};
+const line = (from, to, n = 10) => Array.from({ length: n + 1 }, (_, i) => from.map((v, k) => Math.round(v + (to[k] - v) * i / n)));
+const both = (page) => page.evaluate(() => { const p = window.star.getPos(); return [Math.round(-p.x) || 0, Math.round(-p.y) || 0]; });
+
+for (const [name, options] of [['初期設定', { axis: 'x' }], ['classic', { axis: 'x', classic: true }]]) {
+	test(`横スクロール（${name}）：指を縦に動かしても、横に動かしても、動かした分だけ進む`, async () => {
+		const { page, logs, close } = await open(() => () => {}, { options });
+		await swipe(page, line([300, 500], [300, 200])); // 上へ 300px → 先へ
+		assert.deepEqual(await both(page), [300, 0]);
+		assert.equal(await page.evaluate(() => Math.round(document.getElementById('s1').getBoundingClientRect().left)), -300);
+		await swipe(page, line([300, 200], [300, 300])); // 下へ 100px → 前へ
+		assert.deepEqual(await both(page), [200, 0]);
+		await swipe(page, line([500, 300], [200, 300])); // 左へ 300px → 先へ
+		assert.deepEqual(await both(page), [500, 0]);
+		await swipe(page, line([200, 300], [300, 300])); // 右へ 100px → 前へ
+		assert.deepEqual(await both(page), [400, 0]);
+		assert.deepEqual(logs, []);
+		await close();
+	});
+}
+
+test('横スクロール：指の向きは動き始めで決まり、途中で曲げても変わらない', async () => {
+	const { page, close } = await open(() => () => {}, { options: { axis: 'x' } });
+	await swipe(page, [...line([300, 500], [310, 300]), ...line([310, 300], [500, 300]).slice(1)]); // 縦に 200px の後、右に曲げる
+	assert.deepEqual(await both(page), [200, 0]);
+	await swipe(page, [...line([500, 300], [300, 290]), ...line([300, 290], [300, 500]).slice(1)]); // 横に 200px の後、下に曲げる
+	assert.deepEqual(await both(page), [400, 0]);
+	// 動き始めのごく小さなぶれでは、向きを決めない
+	await swipe(page, [[300, 500], [302, 500], ...line([302, 498], [302, 400])]);
+	assert.deepEqual(await both(page), [500, 0]);
+	await close();
+});
+
+test('横スクロール：指を縦に払うと慣性で進み、両端で止まる', async () => {
+	const { page, close } = await open(() => () => {}, { options: { axis: 'x' } });
+	await swipe(page, line([300, 100], [300, 400]), { fling: true }); // 先頭で下に払う
+	assert.deepEqual(await both(page), [0, 0]);
+	await swipe(page, line([300, 500], [300, 300]), { fling: true });
+	const [x] = await both(page);
+	assert.ok(x > 260 && x < 4400, String(x));
+	await scrollTo(page, 4300);
+	await swipe(page, line([300, 500], [300, 200]), { fling: true });
+	assert.deepEqual(await both(page), [4400, 0]);
+	await close();
+});
+
+test('横スクロール：マウスで縦にドラッグしても動かず、縦に送れる要素の上では、その要素に任せる', async () => {
+	const nest = '<div id="nest" class="nest"><div style="height: 900px"></div></div>';
+	const { page, close } = await open(() => () => {}, { options: { axis: 'x' }, html: nest });
+	await swipe(page, line([300, 500], [300, 200]), { type: 'mouse' });
+	assert.deepEqual(await both(page), [0, 0]);
+	await swipe(page, line([500, 300], [300, 300]), { type: 'mouse' });
+	assert.deepEqual(await both(page), [200, 0]);
+	await swipe(page, line([100, 150], [100, 50]), { id: 'nest' });
+	assert.deepEqual(await both(page), [200, 0]);
+	await page.evaluate(() => { $('nest').scrollTop = 9999; }); // 端まで来たら、ページが動く
+	await swipe(page, line([100, 150], [100, 50]), { id: 'nest' });
+	assert.deepEqual(await both(page), [300, 0]);
+	await page.evaluate(() => star.pause());
+	await swipe(page, line([300, 500], [300, 200]));
+	assert.deepEqual(await both(page), [300, 0]);
+	await close();
+});
+
+test('縦スクロール：指を横に動かしても進まず、縦に動かした分だけ進む', async () => {
+	const { page, close } = await open(() => () => {});
+	await swipe(page, line([500, 300], [200, 300]));
+	assert.deepEqual(await both(page), [0, 0]);
+	await swipe(page, line([300, 500], [300, 200]));
+	assert.deepEqual(await both(page), [0, 300]);
+	await close();
+});
+
+test('横スクロール：動いている間だけ、下に引いた時の再読み込みを止め、destroy() で元に戻す', async () => {
+	const { page, close } = await open(() => () => {}, { options: { axis: 'x' } });
+	const value = () => page.evaluate(() => document.documentElement.style.overscrollBehaviorY);
+	assert.equal(await value(), 'contain');
+	await page.evaluate(() => star.destroy());
+	assert.equal(await value(), '');
 	await close();
 });
 

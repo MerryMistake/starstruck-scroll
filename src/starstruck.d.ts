@@ -41,9 +41,9 @@ export type Easing = EasingName | EasingFunction;
  */
 export interface StarstruckOptions {
 	/**
-	 * Scroll direction. 'x' for horizontal scrolling. Default: 'y'
+	 * Scroll direction. 'x' for horizontal scrolling. Vertical wheel movement and vertical swipes also move the page sideways. Default: 'y'
 	 *
-	 * スクロールの向き。'x' で横スクロール。初期値 'y'
+	 * スクロールの向き。'x' で横スクロール。ホイールの縦の動きや、指の縦の動きでも横に進む。初期値 'y'
 	 */
 	axis?: 'x' | 'y';
 	/**

@@ -163,7 +163,7 @@ If you call `Starstruck()` again without calling `destroy()`, the library cleans
 
 | Name | Default | Description |
 | --- | --- | --- |
-| `axis` | `'y'` | Scroll direction. Use `'x'` for horizontal scrolling. |
+| `axis` | `'y'` | Scroll direction. Use `'x'` for horizontal scrolling. Vertical wheel movement and vertical swipes also move the page sideways: swipe up to go forward, down to go back. |
 | `touchmode` | `true` | Set to `false` to use the browser's native scrolling instead of inertial scrolling. `position: sticky` / `fixed` and `window.scrollY` then work as usual, and no custom scrollbar is added. Do not set this to `false` with `axis: 'x'`. |
 | `inertia` | `false` | Set to `true` together with `touchmode: false` to add inertia to native scrolling. See [Native scrolling with inertia](#native-scrolling-with-inertia). |
 | `keyboard` | `true` | Set to `false` to turn off keyboard control only. |
