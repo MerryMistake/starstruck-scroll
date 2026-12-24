@@ -1,0 +1,95 @@
+/*!
+ * Starstruck (starstruck-scroll) — scrollbar styles
+ * MIT License
+ */
+
+/*
+ * Starstruck が <body> の最後に追加するスクロールバーの、標準の見た目。
+ * ライブラリは CSS を自動では読み込まない。使う時に読み込む。
+ *   import 'starstruck-scroll/starstruck.css'
+ *   <link rel="stylesheet" href="https://unpkg.com/starstruck-scroll/dist/starstruck.css">
+ *
+ * 見た目は、次の変数を :root などで上書きして変える。
+ *   --starstruck-scrollbar-size          バーの太さ
+ *   --starstruck-scrollbar-offset        画面の端からバーまでの間隔
+ *   --starstruck-scrollbar-radius        バーの角の丸み
+ *   --starstruck-scrollbar-color         バーの色
+ *   --starstruck-scrollbar-color-active  ホバー中・つまんで動かしている間の色
+ *   --starstruck-scrollbar-z-index       重なりの順
+ *
+ * セレクターはすべて :where() で包み、詳細度を 0 にしている。
+ * 自分の CSS で .starstruck-scrollbar__bar などを指定すれば、読み込む順に関係なく、そちらが優先される。
+ *
+ * バーの長さと、スクロールに合わせた位置（position: fixed と transform / top・left）は、
+ * ライブラリが style 属性で設定する。ここでは指定しない。
+ */
+
+:where(.starstruck-scrollbar__container) {
+	--starstruck-scrollbar-size: 6px;
+	--starstruck-scrollbar-offset: 2px;
+	--starstruck-scrollbar-radius: 999px;
+	--starstruck-scrollbar-color: rgba(128, 128, 128, 0.55);
+	--starstruck-scrollbar-color-active: rgba(128, 128, 128, 0.85);
+	--starstruck-scrollbar-z-index: 9999;
+
+	/* 縦スクロール：画面の右端に、上から下まで */
+	position: fixed;
+	z-index: var(--starstruck-scrollbar-z-index);
+	top: 0;
+	right: 0;
+	width: calc(var(--starstruck-scrollbar-size) + var(--starstruck-scrollbar-offset) * 2);
+	height: 100%;
+}
+
+/* 横スクロール：画面の下端に、左から右まで */
+:where(.starstruck-scrollbar__container.is-horizontal) {
+	top: auto;
+	bottom: 0;
+	left: 0;
+	right: auto;
+	width: 100%;
+	height: calc(var(--starstruck-scrollbar-size) + var(--starstruck-scrollbar-offset) * 2);
+}
+
+:where(.starstruck-scrollbar__bar) {
+	position: absolute;
+	top: 0;
+	right: var(--starstruck-scrollbar-offset);
+	width: var(--starstruck-scrollbar-size);
+	border-radius: var(--starstruck-scrollbar-radius);
+	background: var(--starstruck-scrollbar-color);
+	cursor: grab;
+	transition: background-color 0.15s linear;
+	touch-action: none;
+}
+
+:where(.starstruck-scrollbar__container.is-horizontal .starstruck-scrollbar__bar) {
+	top: auto;
+	right: auto;
+	bottom: var(--starstruck-scrollbar-offset);
+	left: 0;
+	width: auto;
+	height: var(--starstruck-scrollbar-size);
+}
+
+:where(.starstruck-scrollbar__bar:hover),
+:where(.starstruck-scrollbar__bar.is-dragging) {
+	background: var(--starstruck-scrollbar-color-active);
+}
+
+:where(.starstruck-scrollbar__bar.is-dragging) {
+	cursor: grabbing;
+}
+
+/* バーは細いので、見た目はそのままで、つまめる範囲だけを周りに広げる */
+:where(.starstruck-scrollbar__bar)::before {
+	content: '';
+	position: absolute;
+	inset: -12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:where(.starstruck-scrollbar__bar) {
+		transition: none;
+	}
+}

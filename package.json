@@ -1,0 +1,56 @@
+{
+  "name": "starstruck-scroll",
+  "version": "0.1.0",
+  "description": "Smooth inertial scrolling with scroll-linked animations (tween, SVG paths, image sequences) and horizontal scroll mode.",
+  "keywords": [
+    "scroll",
+    "smooth-scroll",
+    "inertia",
+    "parallax",
+    "horizontal-scroll",
+    "scroll-animation",
+    "tween",
+    "svg"
+  ],
+  "author": "MerryMistake",
+  "license": "MIT",
+  "homepage": "https://merry-mistake.com/scroll/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MerryMistake/starstruck-scroll.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MerryMistake/starstruck-scroll/issues"
+  },
+  "funding": "https://buymeacoffee.com/merrymistake",
+  "type": "module",
+  "main": "./dist/starstruck.esm.js",
+  "module": "./dist/starstruck.esm.js",
+  "types": "./dist/starstruck.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/starstruck.d.ts",
+      "default": "./dist/starstruck.esm.js"
+    },
+    "./starstruck.css": "./dist/starstruck.css",
+    "./package.json": "./package.json"
+  },
+  "unpkg": "./dist/starstruck.min.js",
+  "jsdelivr": "./dist/starstruck.min.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "*.css"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepublishOnly": "npm run build",
+    "check": "npm run build && npm pack --dry-run"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
