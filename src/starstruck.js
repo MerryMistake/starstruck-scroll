@@ -1,5 +1,5 @@
 /*!
- * Starstruck (starstruck-scroll) v0.4.0
+ * Starstruck (starstruck-scroll) v0.4.1
  * (c) 2026 MerryMistake
  * Released under the MIT License.
  */
@@ -28,6 +28,7 @@ const Starstruck = function (option) {
 
     let body = document.getElementsByTagName("body")[0],
         container = document.getElementsByClassName("starstruck")[0],
+        container_base = "position: fixed; ", // 擬似スクロールの時に、毎フレーム container へ付けるスタイル（位置の前に置く）
         window_width = parseInt(window.innerWidth),
         window_height = parseInt(window.innerHeight),
         container_width = container.clientWidth,
@@ -1506,9 +1507,9 @@ const Starstruck = function (option) {
                 Starstruck.scroll[key_axis] = 0;
 
                 if (Starstruck.classic !== true) {
-                    container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + 0 + "px);";
+                    container.style.cssText = container_base + transform + ":" + key_translate + "(" + 0 + "px);";
                 } else {
-                    container.style.cssText = "position: fixed; " + key_t_l + ":" + 0 + "px;";
+                    container.style.cssText = container_base + key_t_l + ":" + 0 + "px;";
                 }
 
                 render.setStyle = true;
@@ -1532,19 +1533,19 @@ const Starstruck = function (option) {
 
             // 全体のスクロール位置を更新
             if (Starstruck.classic !== true) {
-                container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + Math.floor(Starstruck.scroll[key_axis]) + "px);";
+                container.style.cssText = container_base + transform + ":" + key_translate + "(" + Math.floor(Starstruck.scroll[key_axis]) + "px);";
                 scrollbar.el.style.cssText += "position: fixed; " + transform + ":" + key_translate + "(" + (-scrollbar.amount_move) + "px);";
             } else {
-                container.style.cssText = "position: fixed; " + key_t_l + ":" + Math.floor(Starstruck.scroll[key_axis]) + "px;";
+                container.style.cssText = container_base + key_t_l + ":" + Math.floor(Starstruck.scroll[key_axis]) + "px;";
                 scrollbar.el.style.cssText += "position: fixed; " + key_t_l + ":" + -scrollbar.amount_move + "px;";
             }
 
             // 一番下までスクロールした時
             if (Starstruck.scroll[key_axis] < -distance_max) {
                 if (Starstruck.classic !== true) {
-                    container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + -distance_max + "px);";
+                    container.style.cssText = container_base + transform + ":" + key_translate + "(" + -distance_max + "px);";
                 } else {
-                    container.style.cssText = "position: fixed; " + key_t_l + ":" + -distance_max + "px;";
+                    container.style.cssText = container_base + key_t_l + ":" + -distance_max + "px;";
                 }
 
                 Starstruck[key_v_axis] = 0; // 速度をなくす
@@ -1560,10 +1561,10 @@ const Starstruck = function (option) {
                 Starstruck.scroll[key_target_axis] = 0; // 目標位置も端に合わせる
 
                 if (Starstruck.classic !== true) {
-                    container.style.cssText = "position: fixed; " + transform + ":" + key_translate + "(" + 0 + "px);";
+                    container.style.cssText = container_base + transform + ":" + key_translate + "(" + 0 + "px);";
                     scrollbar.el.style.cssText += "position: fixed; " + transform + ":" + key_translate + "(" + 0 + "px);";
                 } else {
-                    container.style.cssText = "position: fixed; " + key_t_l + ":" + 0 + "px;";
+                    container.style.cssText = container_base + key_t_l + ":" + 0 + "px;";
                     scrollbar.el.style.cssText += "position: fixed; " + key_t_l + ":" + 0 + "px;";
                 }
 
@@ -2177,6 +2178,7 @@ const Starstruck = function (option) {
 
         // flow() で流す長さを測り、区間の高さ（止める要素の高さ + 流す長さ + 止めておく長さ）を決める
         measureFlow: function measureFlow(el, st) {
+            this.fitContainer();
             let page = key_axis === "y" ? "Height" : "Width",
                 cross = key_axis === "y" ? "Width" : "Height",
                 stage_size = st.stage["offset" + page],
@@ -2199,7 +2201,30 @@ const Starstruck = function (option) {
                 st.distance = 0;
                 this.report("error", "flow:stage-size", "flow(): the " + key_size + " of \"stage\" must not depend on \"view\". Give it its own " + key_size + ", such as " + key_size + ": 100v" + (key_axis === "y" ? "h" : "w") + ".", st.stage);
             }
+            // 読み込みの途中は、画像などでこれから長くなることがあるので知らせない（読み込みが終わったら測り直す）
+            else if (st.distance === 0 && st.stage["client" + cross] > 0 && document.readyState === "complete") {
+                let size = cross.toLowerCase();
+                this.report("warn", "flow:no-distance", "flow(): nothing to move, because \"el\" is not " + (size === "width" ? "wider" : "taller") + " than \"stage\". Give \"el\" a " + size + " larger than the screen, such as " + size + ": max-content, and make sure \"stage\" does not grow with it.", el);
+            }
             if (frame_rects) this.beginMeasure(); // 区間の長さが変わったので、位置を測り直させる
+        },
+
+        // .starstruck に幅の指定がないと、position: fixed にした時に中身の幅まで広がり、flow() で流す長さが 0 になる。
+        // 左右を画面に合わせて、画面の幅に収める。幅の指定がある時は、付けても幅が変わらないので元に戻す
+        fitContainer: function fitContainer() {
+            if (key_axis !== "y" || Starstruck.touch_mode !== true || container_base.indexOf("left") !== -1) return;
+            let before = container.style.cssText,
+                fit = "left: 0px; right: 0px; ",
+                width;
+            container.style.cssText = before + "; position: fixed;";
+            width = container.offsetWidth;
+            container.style.cssText += fit;
+            if (container.offsetWidth === width) {
+                container.style.cssText = before;
+                return;
+            }
+            container_base += fit;
+            Starstruck.sizeDirty = true; // 幅が変わると、文字の折り返しで高さも変わる
         },
 
         // flow() の要素を見張る。大きさが変わったら測り直し、中のリンクなどにフォーカスが移ったら見える所まで進む
@@ -2215,6 +2240,8 @@ const Starstruck = function (option) {
             } else {
                 this.addEvent(window, "resize", remeasure);
             }
+
+            if (document.readyState !== "complete") this.addEvent(window, "load", remeasure);
 
             // フォーカスやページ内検索で、ブラウザが止める要素の中を直接スクロールすると、流す位置とずれるので戻す
             this.addEvent(st.stage, "scroll", function () {

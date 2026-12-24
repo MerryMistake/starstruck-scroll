@@ -438,6 +438,8 @@ star.init(() => {
 | `hold` | `0` | How long to stay after `el` has finished moving, in px of scrolling |
 
 - Put `stage` inside `view`, and `el` inside `stage`.
+- On a vertical page, if `.starstruck` has no width of its own, the library fits it to the width of the screen, so that it does not grow with `el`.
+- If `el` is not wider than `stage`, there is nothing to move, and the library logs a warning to the console.
 - **Add `axis: 'x'` to animations of the elements inside.** Progress is then based on where each element actually is, sideways. Even with an easing on `flow()`, the animations inside stay in step.
 - Call `flow()` before the animations of the elements inside.
 - When focus moves to a link inside with the Tab key, or an in-page link (`addLocalNav()`) points to an element inside, the page scrolls to where that element is visible.

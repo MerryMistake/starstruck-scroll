@@ -467,6 +467,80 @@ for (const [name, options] of [['初期設定', {}], ['標準', { touchmode: fal
 	});
 }
 
+for (const file of ['README.md', 'README.ja.md']) {
+	for (const [name, options] of [['擬似', {}], ['classic', { classic: true }], ['標準', NATIVE]]) {
+		test(`${name}：${file} の flow の例が、何も足さなくても動く`, async () => {
+			const readme = (await readFile(new URL('../' + file, import.meta.url), 'utf8')).replace(/\r/g, '');
+			const section = readme.split('\n#### ').find((s) => s.startsWith('`flow('));
+			const [html, style, js] = ['html', 'css', 'js'].map((l) => section.split('```' + l + '\n')[1].split('\n```')[0]);
+			const context = await browser.newContext({ viewport: { width: 1000, height: 600 } });
+			const page = await context.newPage();
+			const logs = [];
+			page.on('console', (m) => logs.push(m.text()));
+			page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
+			await page.setContent(`<!doctype html><style>body { margin: 0 } ${style}</style>${html}`);
+			await page.addScriptTag({ content: lib });
+			await page.addScriptTag({ content: `const star = window.star = Starstruck(${JSON.stringify(options)});\n${js}` });
+			await page.waitForTimeout(300);
+			// 流す長さは、列の幅 2200 − 画面の幅 1000。区間の先頭（600）から 600 進むと、600 流れる
+			const state = () => page.evaluate(() => {
+				const box = (s) => document.querySelector(s).getBoundingClientRect();
+				return [box('.starstruck').width, box('#story').height, Math.round(box('#track').left)];
+			});
+			await page.evaluate(() => star.scrollToPos(1200));
+			await page.waitForFunction(() => Math.round(Math.abs(star.getPos().y)) === 1200);
+			await page.waitForTimeout(300);
+			assert.deepEqual(await state(), [1000, 1800, -600]);
+			// 画面の幅が変わっても、合わせ直す
+			await page.setViewportSize({ width: 800, height: 600 });
+			await page.waitForTimeout(500);
+			assert.deepEqual((await state()).slice(0, 2), [800, 600 + 1760 - 800]);
+			assert.deepEqual(logs, []);
+			await context.close();
+		});
+	}
+}
+
+test('flow は、幅を指定した .starstruck の大きさと位置を変えない', async () => {
+	const { page, logs, close } = await open(() => {
+		const wrap = document.querySelector('.starstruck');
+		wrap.style.cssText = 'color: red';
+		document.head.insertAdjacentHTML('beforeend', '<style>body { margin-left: 20px }</style>');
+		$('pin').style.cssText = 'height: 600px; width: 600px; overflow: hidden';
+		$('pin').innerHTML = '<div id="track" style="width: 1600px; height: 100%"></div>';
+		return () => star.flow({ el: $('track'), view: $('s2') });
+	});
+	const state = () => page.evaluate(() => { const w = document.querySelector('.starstruck'), r = w.getBoundingClientRect(); return [r.left, r.width, w.style.right]; });
+	assert.deepEqual(await state(), [20, 600, '']);
+	assert.deepEqual(logs, []);
+	await close();
+});
+
+test('flow が幅を合わせた .starstruck も、destroy で元に戻る', async () => {
+	const { page, close } = await open(() => {
+		document.querySelector('.starstruck').style.cssText = 'width: auto';
+		$('pin').style.cssText = 'width: auto; height: 600px; overflow: hidden';
+		$('pin').innerHTML = '<div id="track" style="width: 1600px; height: 100%"></div>';
+		return () => star.flow({ el: $('track'), view: $('s2') });
+	});
+	const state = () => page.evaluate(() => { const w = document.querySelector('.starstruck'); return [w.offsetWidth, $('s2').offsetHeight, w.style.cssText]; });
+	assert.deepEqual((await state()).slice(0, 2), [600, 1600]);
+	await page.evaluate(() => star.destroy());
+	assert.deepEqual(await state(), [600, 1000, '']); // Starstruck() を呼んだ時の状態（スタイルなし）
+	await close();
+});
+
+test('flow で流すものがない時は、コンソールで知らせる', async () => {
+	const { logs, close } = await open(() => {
+		$('pin').style.cssText = 'height: 600px; width: 600px';
+		$('pin').innerHTML = '<div id="track" style="width: 300px">x</div>';
+		return () => star.flow({ el: $('track'), view: $('s2') });
+	});
+	assert.equal(logs.length, 1);
+	assert.match(logs[0], /nothing to move.*not wider than "stage"/);
+	await close();
+});
+
 test('flow の使い方が違う時は、コンソールで知らせて、伸び続けない', async () => {
 	const { page, logs, close } = await open(() => {
 		$('pin').style.cssText = 'height: 100%; width: 100%';
